@@ -48,13 +48,13 @@ describe("auto-detect fallback to Babel when Oxc can't load", () => {
     );
 
     expect(result).not.toBeNull();
-    expect(result.code).toContain("function MyComponent$Heap()");
+    expect(result.code).toContain('[Symbol.toStringTag]: "MyComponent$Heap"');
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn.mock.calls[0][0]).toMatch(/falling back to "babel"/);
 
     // A second file keeps using Babel without re-warning.
     const again = await plugin.transform(COMPONENT, "/app/src/Other.tsx");
-    expect(again.code).toContain("function MyComponent$Heap()");
+    expect(again.code).toContain('[Symbol.toStringTag]: "MyComponent$Heap"');
     expect(warn).toHaveBeenCalledTimes(1);
 
     warn.mockRestore();

@@ -6,13 +6,14 @@
 //                      `markMounted` / `markUnmounted` from the injected useEffect.
 // - `registry`       : when a marker is GC'd, drop its entry from `live`.
 
+import { createRegistry } from "./support.js";
 import type { ComponentStats, LiveEntry } from "./types.js";
 
 export const live = new Set<LiveEntry>();
 export const stats = new Map<string, ComponentStats>();
 export const instanceToEntry = new WeakMap<object, LiveEntry>();
 
-export const registry = new FinalizationRegistry<LiveEntry>((entry) => {
+export const registry = createRegistry<LiveEntry>((entry) => {
   live.delete(entry);
 });
 

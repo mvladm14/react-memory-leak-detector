@@ -42,9 +42,16 @@ declare namespace heapMarkersVite {
      */
     exclude?: RegExp;
     /**
+     * Also instrument production builds (`vite build`), to detect leaks in real
+     * traffic. The injected markers survive minification. Load the runtime in
+     * production too for anything to be reported.
+     * @default false
+     */
+    production?: boolean;
+    /**
      * Vite `apply` — when the plugin runs. Defaults to `"serve"` (dev server
-     * only), so markers are stripped from production builds. Pass `"build"` or
-     * a predicate to run during builds too.
+     * only), so markers are stripped from production builds; with
+     * `production: true`, both. An explicit value overrides `production`.
      * @default "serve"
      */
     apply?: Plugin["apply"];

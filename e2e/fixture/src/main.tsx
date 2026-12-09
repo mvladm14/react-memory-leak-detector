@@ -18,6 +18,8 @@ declare global {
       trackerAtRender?: boolean;
       /** The React the fixture actually runs (run.mjs switches 17 / 18 / 19). */
       reactVersion?: string;
+      /** React's production build, which doesn't freeze elements (BUILD=1). */
+      productionReact?: boolean;
       collect(cycles?: number): Promise<{ events: unknown[]; report: unknown[] }>;
     };
   }
@@ -29,6 +31,7 @@ window.__heapTracker?.subscribe((event) => events.push(event));
 window.__leakTest = {
   events,
   reactVersion: React.version,
+  productionReact: !Object.isFrozen(<div />),
   async collect(cycles = 8) {
     for (let i = 0; i < cycles; i++) {
       window.__heapTracker?.forceGc(); // window.gc() (needs --expose-gc) + sweep()

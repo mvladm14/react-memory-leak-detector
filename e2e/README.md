@@ -63,14 +63,32 @@ Each of the four runs on React 17 (`v5:oxc:react17` …), React 18 (the
 fixture's own dependency, `v5:oxc` …) and React 19 (`v5:oxc:react19` …). Two
 more run React 19 with the React Compiler, through plugin-react v5's `babel`
 option (v6 has none): `v5:oxc:react19-compiler` and
-`v5:babel:react19-compiler`. That's 14 combos. `run.mjs` swaps React in the
+`v5:babel:react19-compiler`. Five **production-build** combos (`:build`) run
+the same specs on the fixture built with the detector's `production: true`
+option by `vite build` (Vite 8: Rolldown, Oxc minifier) and served by
+`vite preview`, i.e. on minified code and React's production build:
+`v6:oxc:build`, `v5:babel:build`, `v6:oxc:react17:build`,
+`v6:oxc:react19:build` and `v5:oxc:react19-compiler:build`. That's 19 combos.
+`run.mjs` swaps React in the
 fixture between combos and restores React 18 at the end. React 17 has no
 `react-dom/client`, so the entries mount through `src/mount.tsx`
 (`createRoot`), which `vite.config.mjs` swaps for `src/mount-legacy.tsx`
 (`ReactDOM.render`) when the installed React is 17. The
-first spec test checks that the page really runs the expected React and, with
-the compiler, that the served component modules really are compiled (the
-compiler skips a function silently when it can't compile it).
+first spec test checks that the page really runs the expected React (its
+development or production build) and, with the compiler, that the served
+component modules really are compiled (the compiler skips a function silently
+when it can't compile it). In a build combo it checks the built bundle
+instead, and that it is minified. Another test, in every combo, takes a heap
+snapshot over the DevTools protocol and finds the leaked instance listed as
+`LeakyTimer$Heap`, the name the README's heap-snapshot workflow searches for.
+And one checks the runtime options passed to the plugin (`vite.config.mjs`
+sets `warnCooldownMs`) reach the runtime (`/defaults.html`), rank below the
+page's own (`/`), and are never injected into a file (in a build: exactly one
+copy in the bundle). In the dev-server combos,
+`playwright/options-reload.spec.ts` runs a dev server of its own, edits the
+runtime options in its config while a page is open, and checks each change
+reaches the page after a normal reload (Vite restarts itself; the browser
+keeps its cache).
 
 `@vitejs/plugin-react` v5 and v6 are both installed (as npm aliases
 `plugin-react-v5` / `plugin-react-v6`); `vite.config.mjs` picks one via
@@ -102,6 +120,7 @@ node e2e/run.mjs            # full matrix
 node e2e/run.mjs v6:oxc     # one combo
 node e2e/run.mjs v5:oxc:react17            # React 17 (legacy root)
 node e2e/run.mjs v5:oxc:react19-compiler   # React 19 + React Compiler
+node e2e/run.mjs v6:oxc:build              # production build
 SKIP_INSTALL=1 node e2e/run.mjs v5:babel   # reuse an already-prepared install
 ```
 
@@ -127,7 +146,8 @@ Per combo, `next/run.mjs`:
 2. Runs `next/playwright/next.spec.ts` in headless Chromium (`--expose-gc`):
    - **App Router:** a Server Component that imports from `react` renders (it
      must not be instrumented), the `withHeapMarkers()` options reach the
-     runtime, `LeakyTimer` is flagged (event and console warning), and
+     runtime (`getOptions()`; the loader must reach the runtime's options
+     module in node_modules), `LeakyTimer` is flagged (event and console warning), and
      `FixedTimer` is garbage-collected without being flagged.
    - **Shared component:** `Label` has no directive and renders as both a
      Server and a Client Component. It must be instrumented in the browser,
@@ -139,6 +159,21 @@ Per combo, `next/run.mjs`:
    returns 200.
 4. Runs `next build` for the same bundler. It must succeed (including Next's
    type check) and the output must contain no heap markers.
+
+The **production** combos (`next16:turbopack:production`,
+`next16:webpack:production`, `next15:turbopack:production`,
+`next15:webpack:production`, `next14:webpack:production`) opt in with
+`production: true` (the fixture reads `NEXT_PUBLIC_HEAP_PRODUCTION`, which
+`run.mjs` sets, and also loads the runtime in production). Per combo,
+`next/run.mjs`:
+
+1. Runs `next build`. The browser output must contain heap markers, and,
+   except on Next 15's Turbopack fallback, the server output must not. The
+   runtime options must be compiled in once per copy of the runtime, with no
+   per-file block.
+2. Starts `next start` and runs the same spec against the production server:
+   minified code, React's production build.
+3. Fails if the server log contains errors.
 
 The fixture uses `next/font/local` (SWC-only under webpack) with a font file
 copied from the installed `next` package, so the suite needs no network access
@@ -157,6 +192,7 @@ Natively (needs Node ≥20.19 and `npx playwright install chromium`, or point
 ```bash
 node e2e/next/run.mjs                       # full matrix
 node e2e/next/run.mjs next14:webpack        # one combo
+node e2e/next/run.mjs next16:webpack:production   # a production build
 SKIP_INSTALL=1 node e2e/next/run.mjs next16:turbopack   # reuse the installs
 ```
 

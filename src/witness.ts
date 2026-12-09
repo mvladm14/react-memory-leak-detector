@@ -43,6 +43,7 @@
 
 import { _config } from "./config.js";
 import { live } from "./store.js";
+import { createRegistry } from "./support.js";
 import type { LiveEntry, Witness } from "./types.js";
 
 /** Collections a stock object is held through before it may be a witness. */
@@ -60,7 +61,7 @@ const waiting = new Set<LiveEntry>();
 /** The latest released witness, shared until a collection frees it. */
 let current: Witness | null = null;
 
-const probes = new FinalizationRegistry<undefined>(() => {
+const probes = createRegistry<undefined>(() => {
   probeArmed = false;
   noteGc();
 });

@@ -14,6 +14,10 @@ const withHeapMarkers = require("../next");
 const loader = require("../lib/next-loader");
 const { serializeOptions, reviveOptions } = require("../lib/next-options");
 const { oxcAvailable } = require("./oxc-available");
+const { OPTIONS_FILE } = require("../lib/runtime-options");
+
+// The runtime's placeholder module, which receives the runtime options.
+const OPTIONS_MODULE_PATH = `/app/node_modules/react-memory-leak-detector/dist/${OPTIONS_FILE}`;
 
 const LOADER_PATH = path.resolve(__dirname, "../lib/next-loader.js");
 const GLOB = "*.{js,jsx,ts,tsx,mjs,mts,cjs,cts}";
@@ -88,6 +92,61 @@ describe("withHeapMarkers (next config)", () => {
     expect(webpackRules(config, { dev: false, isServer: false })).toHaveLength(0);
   });
 
+  it("with `production: true`, also adds it to the production browser compilation", () => {
+    const config = withHeapMarkers({}, { production: true });
+    for (const dev of [true, false]) {
+      const client = webpackRules(config, { dev, isServer: false });
+      expect(client).toHaveLength(1);
+      expect(client[0].use[0]).toEqual({
+        loader: LOADER_PATH,
+        options: { production: true },
+      });
+      // Server compilations stay untouched.
+      expect(webpackRules(config, { dev, isServer: true })).toHaveLength(0);
+    }
+  });
+
+  describe("runtime options (logging, leakAgeMs, …)", () => {
+    it("get a webpack rule for the runtime's options module, in the browser compilation", () => {
+      const config = withHeapMarkers({}, { leakAgeMs: 0 });
+      const rules = webpackRules(config, { dev: true, isServer: false });
+      const optionsRule = rules.find((r) => r.test.test(OPTIONS_MODULE_PATH));
+      expect(optionsRule).toBeDefined();
+      expect(optionsRule.test.test(OPTIONS_MODULE_PATH.replace(/\//g, "\\"))).toBe(true);
+      expect(optionsRule.use[0]).toEqual({ loader: LOADER_PATH, options: { leakAgeMs: 0 } });
+      // The instrumentation rule still skips node_modules.
+      const instrument = rules.find((r) => r.enforce === "pre");
+      expect(instrument.exclude.test(OPTIONS_MODULE_PATH)).toBe(true);
+      expect(webpackRules(config, { dev: true, isServer: true })).toHaveLength(0);
+    });
+
+    it("get no extra rule when none differ from the defaults", () => {
+      const config = withNextVersion("16.0.0", () =>
+        withHeapMarkers({}, { leakAgeMs: 10000, engine: "babel" }),
+      );
+      expect(webpackRules(config, { dev: true, isServer: false })).toHaveLength(1);
+      expect(config.turbopack.rules[OPTIONS_FILE]).toBeUndefined();
+    });
+
+    it("get a Turbopack rule that reaches node_modules on Next >= 16", () => {
+      for (const production of [false, true]) {
+        const config = withNextVersion("16.0.0", () =>
+          withHeapMarkers({}, { leakAgeMs: 0, production }),
+        );
+        expect(config.turbopack.rules[OPTIONS_FILE]).toEqual({
+          loaders: [{ loader: LOADER_PATH, options: { leakAgeMs: 0, production } }],
+          condition: { all: production ? ["browser"] : ["browser", "development"] },
+        });
+      }
+    });
+
+    it("need no extra rule on Next 15.x Turbopack, whose rule has no conditions", () => {
+      const config = withNextVersion("15.5.6", () => withHeapMarkers({}, { leakAgeMs: 0 }));
+      expect(config.turbopack.rules[OPTIONS_FILE]).toBeUndefined();
+      expect(config.turbopack.rules[GLOB].condition).toBeUndefined();
+    });
+  });
+
   it("chains a user webpack() hook", () => {
     const userWebpack = jest.fn((cfg) => {
       cfg.module.rules.push({ test: /\.svg$/ });
@@ -108,6 +167,27 @@ describe("withHeapMarkers (next config)", () => {
     expect(config.turbopack.rules[GLOB]).toEqual({
       loaders: [{ loader: LOADER_PATH, options: {} }],
       condition: { all: ["browser", "development", { not: "foreign" }] },
+    });
+  });
+
+  it("drops the development condition from the Turbopack rule with `production: true`", () => {
+    const config = withNextVersion("16.0.0", () =>
+      withHeapMarkers({}, { production: true }),
+    );
+    expect(config.turbopack.rules[GLOB]).toEqual({
+      loaders: [{ loader: LOADER_PATH, options: { production: true } }],
+      condition: { all: ["browser", { not: "foreign" }] },
+    });
+  });
+
+  it("passes `production` to the loader on Next 15.3–15.x Turbopack", () => {
+    // No usable conditions there: the loader's own production check decides.
+    const config = withNextVersion("15.5.6", () =>
+      withHeapMarkers({}, { production: true }),
+    );
+    expect(config.turbopack.rules[GLOB].loaders[0].options).toEqual({
+      production: true,
+      skipServerComponents: true,
     });
   });
 
@@ -220,7 +300,7 @@ describe("next loader", () => {
       options: { engine, silent: true },
       resourcePath: "/app/components/Ticker.tsx",
     });
-    expect(code).toContain("function Ticker$Heap()");
+    expect(code).toContain('[Symbol.toStringTag]: "Ticker$Heap"');
     expect(code.trimStart().startsWith('"use client"')).toBe(true);
     expect(map.sources).toHaveLength(1);
     expect(map.sourcesContent).toEqual([COMPONENT]);
@@ -255,6 +335,54 @@ describe("next loader", () => {
     } finally {
       process.env.NODE_ENV = prev;
     }
+  });
+
+  it("instruments production builds with `production: true`", async () => {
+    const prev = process.env.NODE_ENV;
+    process.env.NODE_ENV = "production";
+    try {
+      const { code } = await runLoader(COMPONENT, {
+        options: { engine: "babel", silent: true, production: true },
+        resourcePath: "/app/components/Ticker.tsx",
+      });
+      expect(code).toContain('[Symbol.toStringTag]: "Ticker$Heap"');
+    } finally {
+      process.env.NODE_ENV = prev;
+    }
+  });
+
+  it("compiles the runtime options into the runtime's options module", async () => {
+    const { code } = await runLoader("export default null;\n", {
+      options: serializeOptions({ silent: true, leakAgeMs: 0, logging: false, excludeNames: [/x/] }),
+      resourcePath: OPTIONS_MODULE_PATH,
+    });
+    expect(code).toBe('export default {"logging":false,"leakAgeMs":0};\n');
+  });
+
+  it("leaves the options module alone without runtime options, or in an unopted production build", async () => {
+    const source = "export default null;\n";
+    const none = await runLoader(source, { options: { silent: true }, resourcePath: OPTIONS_MODULE_PATH });
+    expect(none.code).toBe(source);
+    const prev = process.env.NODE_ENV;
+    process.env.NODE_ENV = "production";
+    try {
+      const prod = await runLoader(source, {
+        options: { silent: true, leakAgeMs: 0 },
+        resourcePath: OPTIONS_MODULE_PATH,
+      });
+      expect(prod.code).toBe(source);
+    } finally {
+      process.env.NODE_ENV = prev;
+    }
+  });
+
+  it("injects no runtime options into components", async () => {
+    const { code } = await runLoader(COMPONENT, {
+      options: { engine: "babel", silent: true, leakAgeMs: 0 },
+      resourcePath: "/app/components/Ticker.tsx",
+    });
+    expect(code).toContain('[Symbol.toStringTag]: "Ticker$Heap"');
+    expect(code).not.toMatch(/__heapTracker\w*Options/);
   });
 
   it("skips node_modules given a Windows path", async () => {

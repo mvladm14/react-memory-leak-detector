@@ -94,13 +94,15 @@ describe("components rendered before the runtime loads", () => {
 
     // ── 4) Real GC. The uncleared interval retains the leaky marker; the clean
     // marker has no retainer and drops out of the live set once collected.
+    // Poll until both verdicts are in. The leaky one can take longer: the
+    // runtime has just loaded, so its witness stock is still seasoning
+    // (src/witness.ts).
+    const settled = (r: ReportRow[]) =>
+      !r.some((row) => row.component === "CleanComponent") &&
+      r.find((row) => row.component === "TimerLeakComponent")?.stale === 1;
     await forceCollect();
     let rows: ReportRow[] = tracker().report();
-    for (
-      let i = 0;
-      i < 12 && rows.some((r) => r.component === "CleanComponent");
-      i++
-    ) {
+    for (let i = 0; i < 12 && !settled(rows); i++) {
       await forceCollect();
       rows = tracker().report();
     }

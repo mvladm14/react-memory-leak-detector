@@ -3,7 +3,9 @@ import { expect, test } from "@playwright/test";
 // Labels the run with the matrix combo under test (set by run.mjs).
 const COMBO = `plugin-react ${process.env.PLUGIN_REACT || "v6"} / engine ${
   process.env.HEAP_ENGINE || "auto"
-} / React ${process.env.REACT || "18"}${process.env.COMPILER ? " + compiler" : ""}`;
+} / React ${process.env.REACT || "18"}${process.env.COMPILER ? " + compiler" : ""}${
+  process.env.BUILD ? " / production build" : ""
+}`;
 
 // Shapes of the window hooks the fixture installs (see fixture/src/main.tsx).
 type LeakEvent = { component: string; stale: number; live: number };
@@ -13,11 +15,13 @@ declare global {
     __heapTracker?: {
       report(): ReportRow[];
       forceGc(): void;
+      getOptions(): Record<string, unknown>;
     };
     __leakTest?: {
       events: LeakEvent[];
       trackerAtRender?: boolean;
       reactVersion?: string;
+      productionReact?: boolean;
       collect(
         cycles?: number,
       ): Promise<{ events: LeakEvent[]; report: ReportRow[] }>;
@@ -33,7 +37,8 @@ test.describe(`live leak detection — ${COMBO}`, () => {
   // the test hooks; without this check it would surface only as every later
   // test timing out. The React Compiler skips a function silently when it
   // can't compile it (our injected code once made it skip every instrumented
-  // component), so check the served module.
+  // component), so check the served module. With BUILD=1, check the built
+  // (minified) bundle instead, and that it really is minified.
   test("runs and renders the expected React, compiled when COMPILER is set", async ({ page, request }) => {
     const pageErrors: string[] = [];
     page.on("pageerror", (err) => pageErrors.push(err.message));
@@ -48,7 +53,36 @@ test.describe(`live leak detection — ${COMBO}`, () => {
     });
     expect(pageErrors, `no page errors (${COMBO})`).toEqual([]);
 
-    const module = await (await request.get("/src/components/LeakyTimer.tsx")).text();
+    expect(
+      await page.evaluate(() => window.__leakTest!.productionReact),
+      `React's ${process.env.BUILD ? "production" : "development"} build (${COMBO})`,
+    ).toBe(!!process.env.BUILD);
+
+    let module: string;
+    if (process.env.BUILD) {
+      // Every script the page loaded: the build splits code the pages share
+      // (such as LeakyTimer) into chunks of its own.
+      const scripts = await page.evaluate(() =>
+        performance
+          .getEntriesByType("resource")
+          .map((entry) => entry.name)
+          .filter((url) => url.endsWith(".js")),
+      );
+      expect(scripts.length, `the build's scripts (${COMBO})`).toBeGreaterThan(0);
+      const bundle = (
+        await Promise.all(scripts.map(async (url) => (await request.get(url)).text()))
+      ).join("\n");
+      // Minified: the injected identifiers are mangled away.
+      expect(bundle, `the build must be minified (${COMBO})`).not.toContain("_heap_");
+      // LeakyTimer's own code, not the whole bundle (React 19 holds the
+      // compiler's memo-cache sentinel too): from its marker to the next
+      // `function` keyword.
+      const at = bundle.indexOf("LeakyTimer$Heap");
+      const next = bundle.indexOf("function", at);
+      module = at === -1 ? "" : bundle.slice(at, next === -1 ? undefined : next);
+    } else {
+      module = await (await request.get("/src/components/LeakyTimer.tsx")).text();
+    }
     expect(module, `LeakyTimer must be instrumented (${COMBO})`).toContain("LeakyTimer$Heap");
     expect(
       module.includes("react.memo_cache_sentinel"),
@@ -117,6 +151,87 @@ test.describe(`live leak detection — ${COMBO}`, () => {
       ),
       `expected a console leak warning for LeakyTimer (${COMBO})`,
     ).toBe(true);
+  });
+
+  // Runtime options passed to the plugin (vite.config.mjs: warnCooldownMs
+  // 31000) reach the runtime once, through its own module, and rank below the
+  // page's window.__heapTrackerOptions (index.html sets warnCooldownMs: 0).
+  test("the plugin's runtime options reach the runtime once, below the page's own", async ({
+    page,
+    request,
+  }) => {
+    // defaults.html sets no options: the plugin's apply.
+    await page.goto("/defaults.html");
+    await page.waitForFunction(() => !!window.__heapTracker);
+    expect(
+      await page.evaluate(() => window.__heapTracker!.getOptions()),
+      `plugin options delivered (${COMBO})`,
+    ).toMatchObject({ warnCooldownMs: 31_000, leakAgeMs: 10_000 });
+
+    // index.html sets its own: they win.
+    await page.goto("/");
+    await page.waitForFunction(() => !!window.__heapTracker && !!window.__leakTest);
+    expect(
+      await page.evaluate(() => window.__heapTracker!.getOptions()),
+      `the page's options win (${COMBO})`,
+    ).toMatchObject({ warnCooldownMs: 0, leakAgeMs: 0 });
+
+    // Once: nothing in the instrumented component, a single copy overall.
+    if (process.env.BUILD) {
+      const scripts = await page.evaluate(() =>
+        performance
+          .getEntriesByType("resource")
+          .map((entry) => entry.name)
+          .filter((url) => url.endsWith(".js")),
+      );
+      const bundle = (
+        await Promise.all(scripts.map(async (url) => (await request.get(url)).text()))
+      ).join("\n");
+      const copies = bundle.match(/warnCooldownMs["'`]?\s*:\s*(31e3|31000)\b/g) ?? [];
+      expect(copies.length, `one copy of the plugin options in the build (${COMBO})`).toBe(1);
+      // The runtime reads this global (for the standalone Babel plugin); only
+      // a per-file block would assign it.
+      expect(bundle, `no per-file options block (${COMBO})`).not.toMatch(/__heapTrackerPluginOptions\s*=[^=]/);
+    } else {
+      const module = await (await request.get("/src/components/LeakyTimer.tsx")).text();
+      expect(module, `no options in an instrumented file (${COMBO})`).not.toMatch(
+        /__heapTracker\w*Options|31000/,
+      );
+    }
+  });
+
+  // The README's heap-snapshot workflow: a leaked instance is listed by its
+  // component name (the marker's Symbol.toStringTag), minified builds included.
+  test("lists a leaked instance as LeakyTimer$Heap in a heap snapshot", async ({ page }) => {
+    await page.goto("/");
+    await page.waitForFunction(() => !!window.__heapTracker && !!window.__leakTest);
+    await page.getByTestId("toggle-leaky").click(); // mount
+    await expect(page.getByTestId("leaky")).toBeVisible();
+    await page.getByTestId("toggle-leaky").click(); // unmount
+    await expect(page.getByTestId("leaky")).toHaveCount(0);
+
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("HeapProfiler.enable");
+    const chunks: string[] = [];
+    cdp.on("HeapProfiler.addHeapSnapshotChunk", ({ chunk }) => chunks.push(chunk));
+    await cdp.send("HeapProfiler.takeHeapSnapshot", { reportProgress: false });
+    const snapshot = JSON.parse(chunks.join(""));
+
+    // Objects by class name, as DevTools' Summary view groups them.
+    const { node_fields, node_types } = snapshot.snapshot.meta;
+    const typeOf = node_fields.indexOf("type");
+    const nameOf = node_fields.indexOf("name");
+    const objectType = node_types[typeOf].indexOf("object");
+    let instances = 0;
+    for (let i = 0; i < snapshot.nodes.length; i += node_fields.length) {
+      if (
+        snapshot.nodes[i + typeOf] === objectType &&
+        snapshot.strings[snapshot.nodes[i + nameOf]] === "LeakyTimer$Heap"
+      ) {
+        instances += 1;
+      }
+    }
+    expect(instances, `leaked LeakyTimer$Heap instances in the snapshot (${COMBO})`).toBe(1);
   });
 
   test("flags LeakyAnimationFrame and clears FixedAnimationFrame", async ({

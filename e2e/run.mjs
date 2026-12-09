@@ -12,10 +12,13 @@
 //    v6 has no such option). Each combo boots a fresh Vite dev server (via
 //    Playwright's webServer) with the right env and drives a real headless
 //    browser to prove live detection.
+//    The ":build" combos run the same specs on a production build instead
+//    (`production: true`, `vite build` + `vite preview`): minified code and
+//    React's production build.
 //
 // Usage:
 //   node run.mjs                 # full matrix
-//   node run.mjs v6:oxc v5:babel:react17 v5:oxc:react19-compiler
+//   node run.mjs v6:oxc v5:babel:react17 v5:oxc:react19-compiler v6:oxc:build
 //                                # only the listed combos
 //   SKIP_INSTALL=1 node run.mjs  # reuse an already-prepared fixture/e2e install
 //   CHROMIUM_PATH=/path/to/chrome node run.mjs   # use a local browser
@@ -34,19 +37,31 @@ const sh = (cmd, cwd, env) =>
 
 // REACT: major installed into the fixture for the combo. COMPILER: run
 // babel-plugin-react-compiler (plugin-react v5 only; see vite.config.mjs).
+// BUILD: test a production build (see fixture/vite.config.mjs).
 const ALL = [];
 for (const REACT of ["17", "18", "19"])
   for (const PLUGIN_REACT of ["v5", "v6"])
-    for (const HEAP_ENGINE of ["oxc", "babel"]) ALL.push({ PLUGIN_REACT, HEAP_ENGINE, REACT, COMPILER: "" });
+    for (const HEAP_ENGINE of ["oxc", "babel"]) ALL.push({ PLUGIN_REACT, HEAP_ENGINE, REACT, COMPILER: "", BUILD: "" });
 for (const HEAP_ENGINE of ["oxc", "babel"])
-  ALL.push({ PLUGIN_REACT: "v5", HEAP_ENGINE, REACT: "19", COMPILER: "1" });
+  ALL.push({ PLUGIN_REACT: "v5", HEAP_ENGINE, REACT: "19", COMPILER: "1", BUILD: "" });
+// Production builds: both React transforms and engines on React 18, the
+// other Reacts, and the React Compiler.
+for (const [PLUGIN_REACT, HEAP_ENGINE, REACT, COMPILER] of [
+  ["v6", "oxc", "18", ""],
+  ["v5", "babel", "18", ""],
+  ["v6", "oxc", "17", ""],
+  ["v6", "oxc", "19", ""],
+  ["v5", "oxc", "19", "1"],
+])
+  ALL.push({ PLUGIN_REACT, HEAP_ENGINE, REACT, COMPILER, BUILD: "1" });
 
 // "v6:oxc" on React 18 (the fixture default), "v6:oxc:react17",
-// "v6:oxc:react19", "v5:oxc:react19-compiler".
+// "v6:oxc:react19", "v5:oxc:react19-compiler", "v6:oxc:build".
 const idOf = (c) =>
   `${c.PLUGIN_REACT}:${c.HEAP_ENGINE}` +
   (c.REACT === "18" ? "" : `:react${c.REACT}`) +
-  (c.COMPILER ? "-compiler" : "");
+  (c.COMPILER ? "-compiler" : "") +
+  (c.BUILD ? ":build" : "");
 
 // Optional combo filter from argv, e.g. "v6:oxc".
 const wanted = process.argv.slice(2);
@@ -108,7 +123,8 @@ try {
   for (const c of combos) {
     const label =
       `plugin-react ${c.PLUGIN_REACT} × engine ${c.HEAP_ENGINE} × React ${c.REACT}` +
-      (c.COMPILER ? " + React Compiler" : "");
+      (c.COMPILER ? " + React Compiler" : "") +
+      (c.BUILD ? " × production build" : "");
     console.log(`\n════════ ${label} ════════`);
     useReact(c.REACT);
     try {
@@ -117,6 +133,7 @@ try {
         HEAP_ENGINE: c.HEAP_ENGINE,
         REACT: c.REACT,
         COMPILER: c.COMPILER,
+        BUILD: c.BUILD,
       });
     } catch {
       failed.push(label);

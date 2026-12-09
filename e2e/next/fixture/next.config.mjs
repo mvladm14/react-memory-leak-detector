@@ -18,8 +18,10 @@ const nextConfig = {
 // Deterministic e2e config, forwarded to the runtime by the injected code (this
 // also proves option forwarding works): judge leaks immediately, never debounce,
 // and sweep only when the spec forces it (via forceGc), so GC timing can't race
-// an automatic sweep.
+// an automatic sweep. run.mjs sets NEXT_PUBLIC_HEAP_PRODUCTION for the
+// production combos, which instrument `next build` and load the runtime there.
 export default withHeapMarkers(nextConfig, {
+  production: Boolean(process.env.NEXT_PUBLIC_HEAP_PRODUCTION),
   leakAgeMs: 0,
   warnCooldownMs: 0,
   sweepIntervalMs: 3_600_000,

@@ -11,10 +11,16 @@
 //         load in Node shows up only there, not as an HTTP error),
 //      d. run `next build` (must succeed, including its type check) and assert
 //         no heap markers made it into the production output.
+//    The ":production" combos opt into production instead (`production: true`):
+//      a. `next build`, which must put heap markers into the browser output
+//         (and, outside Next 15's Turbopack fallback, not the server output),
+//      b. start `next start` and run the same Playwright spec against the
+//         production server (minified code, React's production build),
+//      c. fail on any error in the server log.
 //
 // Usage (from the repo root or anywhere):
 //   node e2e/next/run.mjs                          # full matrix
-//   node e2e/next/run.mjs next16:webpack next14:webpack
+//   node e2e/next/run.mjs next16:webpack next14:webpack next16:webpack:production
 //   SKIP_INSTALL=1 node e2e/next/run.mjs next16:turbopack   # reuse installs
 //   CHROMIUM_PATH=/path/to/chrome node e2e/next/run.mjs     # use a local browser
 
@@ -86,13 +92,23 @@ const VERSIONS = {
 // `shared` = whether a component WITHOUT "use client" is instrumented when a
 // Client Component renders it. True everywhere except Next 15's Turbopack,
 // where the wrapper falls back to instrumenting "use client" files only.
-const ALL = [
+// `production` = test a production build with `production: true` instead.
+const DEV_COMBOS = [
   { id: "next16:turbopack", version: "next16", dev: [], build: [], shared: true },
   { id: "next16:webpack", version: "next16", dev: ["--webpack"], build: ["--webpack"], shared: true },
   { id: "next15:turbopack", version: "next15", dev: ["--turbopack"], build: ["--turbopack"], shared: false },
   { id: "next15:webpack", version: "next15", dev: [], build: [], shared: true },
   { id: "next15.3:turbopack", version: "next15.3", dev: ["--turbopack"], build: ["--turbopack"], shared: false },
   { id: "next14:webpack", version: "next14", dev: [], build: [], shared: true },
+];
+const PRODUCTION = new Set(["next16:turbopack", "next16:webpack", "next15:turbopack", "next15:webpack", "next14:webpack"]);
+const ALL = [
+  ...DEV_COMBOS,
+  ...DEV_COMBOS.filter((c) => PRODUCTION.has(c.id)).map((c) => ({
+    ...c,
+    id: `${c.id}:production`,
+    production: true,
+  })),
 ];
 
 const wanted = process.argv.slice(2);
@@ -205,9 +221,10 @@ for (const v of versions) copyFont(dirs[v]);
 
 // ── Per-combo steps ──────────────────────────────────────────────────────────
 
-function startDevServer(combo, dir, logFile) {
+/** Starts `next <command>` (dev or start) on PORT, logging to `logFile`. */
+function startServer(args, combo, dir, logFile) {
   const out = [];
-  const child = spawn("npx", ["next", "dev", "-p", String(PORT), ...combo.dev], {
+  const child = spawn("npx", ["next", ...args, "-p", String(PORT)], {
     cwd: dir,
     env: envFor(combo),
     // Own process group, so the whole tree (npx → next → workers) can be killed.
@@ -256,21 +273,23 @@ function envFor(combo) {
     NEXT_TELEMETRY_DISABLED: "1",
     HEAP_RUNTIME_VIA: VERSIONS[combo.version].runtimeVia,
     HEAP_TURBOPACK_ROOT: VERSIONS[combo.version].turbopackRoot ? "1" : "",
+    // Read by next.config.mjs and, inlined by Next, by the runtime imports.
+    NEXT_PUBLIC_HEAP_PRODUCTION: combo.production ? "1" : "",
   };
 }
 
-/** Waits until the dev server answers, then compiles each route once. */
+/** Waits until the server answers, then requests each route once (compiling it in dev). */
 async function warmUp(server, routes) {
   const deadline = Date.now() + 180_000;
   for (const route of routes) {
     for (;;) {
-      if (Date.now() > deadline) throw new Error(`dev server did not serve ${route} in time`);
+      if (Date.now() > deadline) throw new Error(`server did not serve ${route} in time`);
       try {
         const res = await fetch(`http://localhost:${PORT}${route}`);
         await res.arrayBuffer();
         break; // Any response means it compiled (the spec checks the status).
       } catch {
-        if (server.dead) throw new Error("dev server exited early");
+        if (server.dead) throw new Error("server exited early");
         await new Promise((r) => setTimeout(r, 1000));
       }
     }
@@ -290,15 +309,18 @@ function devLogErrors(log) {
     .filter((line) => DEV_LOG_ERRORS.test(line));
 }
 
-// Production output is minified: `__heap_useRef` gets renamed and the
-// `Foo$Heap` constructor name dropped, so those alone would miss a leak into the
-// build. The injected `window.__heapTracker` property access survives
-// minification, and a clean build never contains it (the runtime import is
-// dead code in production).
+// Production output is minified, so `__heap_useRef` alone would miss markers.
+// The `Foo$Heap` name and the `window.__heapTracker` property access survive
+// minification, and a clean build never contains them.
 const MARKERS = ["__heapTracker", "$Heap", "__heap_useRef"];
 
-/** Files in the production output that still contain heap markers. */
-function markersIn(dir) {
+// An injected marker, `{[Symbol.toStringTag]:"Foo$Heap"}` once minified. With
+// `production: true` the runtime is in the build too, and its own code
+// contains "__heapTracker" and "$Heap".
+const INJECTED_MARKER = /toStringTag\]\s*:\s*["'`]\w+\$Heap["'`]/;
+
+/** Files under `.next/<sub>` (default: all of it) that contain heap markers. */
+function markersIn(dir, { sub = "", injectedOnly = false } = {}) {
   const hits = [];
   const walk = (d) => {
     for (const entry of readdirSync(d)) {
@@ -308,12 +330,31 @@ function markersIn(dir) {
         if (entry !== "cache") walk(p);
       } else if (/\.(js|mjs|cjs|html)$/.test(entry)) {
         const text = readFileSync(p, "utf8");
-        if (MARKERS.some((m) => text.includes(m))) hits.push(path.relative(dir, p));
+        const hit = injectedOnly
+          ? INJECTED_MARKER.test(text)
+          : MARKERS.some((m) => text.includes(m));
+        if (hit) hits.push(path.relative(dir, p));
       }
     }
   };
-  walk(path.join(dir, ".next"));
+  const root = path.join(dir, ".next", sub);
+  if (existsSync(root)) walk(root);
   return hits;
+}
+
+/** Occurrences of `re` (global) in the JS under `.next/<sub>`. */
+function countIn(dir, sub, re) {
+  let count = 0;
+  const walk = (d) => {
+    for (const entry of readdirSync(d)) {
+      const p = path.join(d, entry);
+      if (statSync(p).isDirectory()) walk(p);
+      else if (/\.(js|mjs|cjs)$/.test(entry)) count += (readFileSync(p, "utf8").match(re) || []).length;
+    }
+  };
+  const root = path.join(dir, ".next", sub);
+  if (existsSync(root)) walk(root);
+  return count;
 }
 
 // Retries cover a straggling file handle on slow filesystems (e.g. Docker
@@ -340,9 +381,11 @@ async function runCombo(combo) {
   mkdirSync(LOGS, { recursive: true });
   rmSync(path.join(dir, ".next"), RM_NEXT);
 
+  if (combo.production) return runProductionCombo(combo, dir, tag);
+
   // a) dev server
   const devLog = path.join(LOGS, `${tag}-dev.log`);
-  const server = startDevServer(combo, dir, devLog);
+  const server = startServer(["dev", ...combo.dev], combo, dir, devLog);
   let failure = null;
   try {
     await warmUp(server, ["/", "/legacy"]);
@@ -386,6 +429,69 @@ async function runCombo(combo) {
   }
   console.log("✓ production build is clean (no heap markers)");
   return null;
+}
+
+/** A ":production" combo: `production: true`, `next build`, then `next start`. */
+async function runProductionCombo(combo, dir, tag) {
+  // a) production build, instrumented for the browser only
+  console.log(`→ next build ${combo.build.join(" ")} (production: true)`.trim());
+  try {
+    sh(`npx next build ${combo.build.join(" ")}`, dir, envFor(combo));
+  } catch {
+    return "next build failed";
+  }
+  const browser = markersIn(dir, { sub: "static", injectedOnly: true });
+  if (!browser.length) return "no heap markers in the browser output";
+  console.log(`✓ heap markers in ${browser.length} browser chunk(s)`);
+  // The runtime options are compiled into the runtime once per copy of it (the
+  // App and Pages Routers may each have one), with no per-file block.
+  const optionsCopies = countIn(dir, "static", /sweepIntervalMs["'`]?\s*:\s*(36e5|3600000)\b/g);
+  const runtimeCopies = countIn(dir, "static", /tracker installed\. Run window\.__heapTracker/g);
+  if (runtimeCopies === 0 || optionsCopies !== runtimeCopies) {
+    return `runtime options: ${optionsCopies} copies for ${runtimeCopies} runtime copies`;
+  }
+  if (countIn(dir, "static", /__heapTrackerPluginOptions\s*=[^=]/g)) {
+    return "a per-file runtime-options block in the browser output";
+  }
+  console.log(`✓ runtime options compiled in once per runtime copy (${runtimeCopies})`);
+  // Server Components and SSR stay uninstrumented. Next 15's Turbopack
+  // fallback instruments "use client" files for every target, as in dev.
+  if (combo.shared) {
+    const server = markersIn(dir, { sub: "server", injectedOnly: true });
+    if (server.length) {
+      console.error(`Heap markers in the server output:\n  ${server.join("\n  ")}`);
+      return "heap markers in the server output";
+    }
+  }
+
+  // b) production server + browser spec
+  const startLog = path.join(LOGS, `${tag}-start.log`);
+  const server = startServer(["start"], combo, dir, startLog);
+  let failure = null;
+  try {
+    await warmUp(server, ["/", "/legacy"]);
+    try {
+      sh("npx playwright test -c next/playwright.config.ts", E2E, {
+        BASE_URL: `http://localhost:${PORT}`,
+        NEXT_COMBO: combo.id,
+        NEXT_SHARED_INSTRUMENTED: combo.shared ? "1" : "0",
+      });
+    } catch {
+      failure = "browser spec failed";
+    }
+  } catch (err) {
+    failure = err.message;
+  } finally {
+    await server.stop();
+  }
+
+  // c) server log
+  const errors = devLogErrors(server.log());
+  if (errors.length) {
+    console.error(`Server errors (full log: ${startLog}):\n  ${errors.slice(0, 20).join("\n  ")}`);
+    failure = failure || "errors in the server log";
+  }
+  return failure;
 }
 
 console.log(`\n→ Running ${combos.length} combo(s): ${combos.map((c) => c.id).join(", ")}\n`);

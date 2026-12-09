@@ -68,11 +68,16 @@ describe("lifecycle", () => {
   // dynamic import() that resolves after React's first commit, so components
   // in the initial tree call track() into a missing tracker and never retry.
   // The first markMounted / markUnmounted the runtime sees for such a marker
-  // must adopt it, recovering the name from the `Name$Heap` constructor.
+  // must adopt it, recovering the name from the marker's `Name$Heap` tag.
   describe("adoption of instances rendered before the runtime loaded", () => {
     // Same shape the babel plugin / oxc engine inject:
+    //   { [Symbol.toStringTag]: "ComponentName$Heap" }
+    const makeMarker = (name: string): object => ({
+      [Symbol.toStringTag]: `${name}$Heap`,
+    });
+    // The shape earlier plugin versions injected:
     //   new (function ComponentName$Heap() {})()
-    const makeMarker = (name: string): object =>
+    const makeLegacyMarker = (name: string): object =>
       new (new Function(`return function ${name}$Heap() {};`)())();
 
     it("markMounted adopts an unknown marker and mounts it", () => {
@@ -159,8 +164,25 @@ describe("lifecycle", () => {
       expect(mods.store.live.size).toBe(1);
     });
 
-    it("derives the name from the constructor, falling back to Unknown", () => {
+    it("derives the name from the marker's tag", () => {
       expect(mods.lifecycle.componentNameOf(makeMarker("Header"))).toBe(
+        "Header",
+      );
+      // The tag wins over a constructor name.
+      class Widget {
+        get [Symbol.toStringTag]() {
+          return "Panel$Heap";
+        }
+      }
+      expect(mods.lifecycle.componentNameOf(new Widget())).toBe("Panel");
+      // A minified build keeps the tag but not function names.
+      const minified = new (function () {} as any)();
+      minified[Symbol.toStringTag] = "Footer$Heap";
+      expect(mods.lifecycle.componentNameOf(minified)).toBe("Footer");
+    });
+
+    it("falls back to the constructor, then to Unknown", () => {
+      expect(mods.lifecycle.componentNameOf(makeLegacyMarker("Header"))).toBe(
         "Header",
       );
       // A named constructor without the marker suffix is used as-is.

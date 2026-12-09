@@ -1,7 +1,8 @@
 // Compiles a fixture at test time, for gc suites that need a pipeline other
 // than the gc project's fixed babel-jest config (heap plugin, default options):
 // plugin options such as `excludeUnmountTracking`, an engine pre-pass the way
-// the Vite plugin / Next.js wrapper run it, or the React Compiler.
+// the Vite plugin / Next.js wrapper run it, the React Compiler, or a
+// production minifier.
 //
 // The result is evaluated as CommonJS with this module's `require`, so it
 // shares the test's React instance (and @testing-library's renderer).
@@ -9,6 +10,8 @@
 import fs from "fs";
 import path from "path";
 import React from "react";
+
+import { loadMinifier, type MinifierName } from "./minifiers";
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const babel = require("@babel/core") as typeof import("@babel/core");
@@ -23,9 +26,16 @@ export type CompileOptions = {
   engine?: "oxc" | "babel";
   /** Also run babel-plugin-react-compiler, targeting the installed React. */
   reactCompiler?: boolean;
+  /**
+   * Minify the compiled module as a production build would, last. It is
+   * minified inside a module function, as a bundler emits it, so every
+   * identifier is local and mangled.
+   */
+  minify?: MinifierName;
 };
 
 export type CompiledFixture = {
+  /** The module as evaluated (minified, with `minify`). */
   code: string;
   exports: Record<string, any>;
   /** Problems the React Compiler logged (bail-outs, errors); [] if none. */
@@ -34,7 +44,7 @@ export type CompiledFixture = {
 
 export async function compileFixture(
   fixture: string,
-  { pluginOptions = {}, engine, reactCompiler = false }: CompileOptions = {},
+  { pluginOptions = {}, engine, reactCompiler = false, minify }: CompileOptions = {},
 ): Promise<CompiledFixture> {
   const filename = path.join(__dirname, "fixtures", fixture);
   let code = fs.readFileSync(filename, "utf8");
@@ -85,7 +95,17 @@ export async function compileFixture(
   })!.code!;
 
   const mod = { exports: {} as Record<string, any> };
+  if (!minify) {
+    // eslint-disable-next-line no-new-func
+    new Function("require", "module", "exports", out)(require, mod, mod.exports);
+    return { code: out, exports: mod.exports, compilerProblems };
+  }
+
+  // The assignment keeps the minifier from dropping the unused function.
+  const wrapped = `__factory = function (require, module, exports) {\n${out}\n};`;
+  const minified = await (await loadMinifier(minify))(wrapped);
   // eslint-disable-next-line no-new-func
-  new Function("require", "module", "exports", out)(require, mod, mod.exports);
-  return { code: out, exports: mod.exports, compilerProblems };
+  const factory = new Function(`let __factory; ${minified}; return __factory;`)();
+  factory(require, mod, mod.exports);
+  return { code: minified, exports: mod.exports, compilerProblems };
 }

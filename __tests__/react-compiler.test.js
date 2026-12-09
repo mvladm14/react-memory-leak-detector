@@ -113,7 +113,7 @@ function baseline({ code, file }) {
 }
 
 function expectInstrumented(code, names) {
-  for (const name of names) expect(code).toContain(`function ${name}$Heap()`);
+  for (const name of names) expect(code).toContain(`[Symbol.toStringTag]: "${name}$Heap"`);
 }
 
 describe("React Compiler compiles instrumented code", () => {

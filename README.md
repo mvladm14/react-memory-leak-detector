@@ -8,14 +8,19 @@ listener, subscription, or closure), you get a **console warning** and a
 **leak event** you can forward to your own logger or Sentry. Only components
 still in memory after a garbage collection are reported. A component that
 was cleaned up correctly but not yet collected isn't (see
-[When leaks are reported](#when-leaks-are-reported)). Dev-only — it compiles
-out of production builds.
+[When leaks are reported](#when-leaks-are-reported)). Dev-only by default — it
+compiles out of production builds unless you [opt in](#production), to catch
+the leaks that only real traffic runs into.
 
 ## Install
 
 ```bash
 npm install --save-dev react-memory-leak-detector
 ```
+
+Using it [in production](#production) bundles the runtime into your app, which
+works from `devDependencies`. If your build installs packages with
+`--omit=dev`, install it as a regular dependency instead.
 
 ## Setup
 
@@ -39,7 +44,8 @@ export default defineConfig({
 });
 ```
 
-Dev-only by default, so nothing ships to production. Works with any
+Dev-only by default, so nothing ships to production (unless you
+[opt in](#production)). Works with any
 `@vitejs/plugin-react` version (or none). Keep `heapMarkers()` before `react()` —
 it warns you at startup if the order is wrong.
 
@@ -58,7 +64,8 @@ export default withHeapMarkers(nextConfig);
 
 No `.babelrc` needed, so Next keeps compiling with SWC (and `next/font` keeps
 working). Only the development browser bundle is instrumented: production builds
-and React Server Components are left untouched. Works with webpack and
+(unless you [opt in](#production)) and React Server Components are left
+untouched. Works with webpack and
 Turbopack. On Next 15.x, Turbopack only instruments files marked `"use client"`.
 Turbopack on Next 15.2 and earlier isn't supported; use webpack (`next dev`
 without `--turbopack`).
@@ -204,6 +211,76 @@ Each row is a leaked instance. Select one and read the **Retainers** panel
 bottom-up to see what's holding it — here a `DOMTimer`, i.e. an uncleared
 `setTimeout`/`setInterval`. Clean it up on unmount and the instances disappear.
 
+## Production
+
+Development only finds the leaks you click your way into. Production traffic
+runs every route, every edge case and tabs that stay open for days, so it finds
+more. Opt in with `production: true`:
+
+```ts
+// vite.config.ts
+export default defineConfig(({ command }) => ({
+  plugins: [
+    heapMarkers({ production: true, logging: command === "serve" }),
+    react(),
+  ],
+}));
+```
+
+```ts
+// next.config.ts
+export default withHeapMarkers(nextConfig, {
+  production: true,
+  logging: process.env.NODE_ENV !== "production",
+});
+```
+
+With the Babel plugin, add it to the Babel config your production build uses
+too, e.g. `"env": { "production": { "plugins": [["react-memory-leak-detector/babel-plugin", { "logging": false }]] } }`.
+
+`logging: false` keeps the warnings out of your users' consoles; leak events
+still fire. Then load the runtime in production as well, and send the events
+somewhere you'll see them. On heavy traffic a sample of sessions is plenty:
+
+```js
+// Vite: your entry file. Webpack / Next.js: test
+// process.env.NODE_ENV === "development" instead of import.meta.env.DEV.
+if (import.meta.env.DEV || Math.random() < 0.1) { // dev, and 10% of production sessions
+  import("react-memory-leak-detector/runtime").then(() => {
+    window.__heapTracker?.subscribe((event) => {
+      Sentry.captureMessage(`heap-leak:${event.component}`, { extra: event });
+    });
+  });
+}
+```
+
+What changes in production:
+
+- **Names survive minification.** Events and warnings carry the names from
+  your source (`UserCard`, not `t`), and heap snapshots of a production build
+  still list `UserCard$Heap`. Tested with the minifiers of webpack (terser),
+  Vite (esbuild; Oxc from Vite 8) and Next.js (SWC), and with React's
+  production build.
+- **Verdicts wait for the browser's own collections.** Your users don't click
+  **Collect garbage**, so a leak is reported after the first major garbage
+  collection the browser runs once the component has been unmounted for
+  `leakAgeMs` (see [When leaks are reported](#when-leaks-are-reported)). A
+  tab in use runs them regularly.
+- **Cost.** Every instrumented component and custom-hook call runs one
+  extra `useRef` and `useEffect`, in every session. Measured on a production
+  build ([bench/](bench/README.md), a 4-core VM): about 1–2.4 µs more per
+  instance to mount (6–7 µs with 4× CPU throttling), under 1 µs to re-render
+  or unmount, and about 0.4 kB of memory while mounted. Sessions that load the
+  runtime pay 1.5–3.5 µs (13–21 µs throttled) and 0.1 kB more per instance,
+  plus a sweep every `sweepIntervalMs` (2 s): about 2 ms per 10,000 tracked
+  instances. Sampling limits the runtime's part, not the first. Run the
+  benchmark on your own app's shape and hardware to judge.
+- **Older browsers.** The runtime needs `WeakRef` and `FinalizationRegistry`
+  (Chrome 84, Firefox 79, Safari 14.1). Where they're missing it installs
+  nothing, `window.__heapTracker` stays undefined, and the app runs as usual.
+
+The detector's end-to-end tests, production builds included, run in Chromium.
+
 ## Configuration
 
 All options are optional. The common ones, passed to the plugin:
@@ -220,8 +297,26 @@ heapMarkers({
 With Next.js, pass the same options as the second argument:
 `withHeapMarkers(nextConfig, { leakAgeMs: 5000 })`.
 
-Runtime options can also be changed live:
-`window.__heapTracker.configure({ leakAgeMs: 5000 })`.
+Runtime options (`leakAgeMs`, `logging`, `suspectThreshold`, `sweepIntervalMs`,
+`warnCooldownMs`) can also be set in the app, before the runtime loads
+(`window.__heapTrackerOptions = { leakAgeMs: 5000 }`) or live
+(`window.__heapTracker.configure({ leakAgeMs: 5000 })`). Each source overrides
+the ones before it:
+
+1. the defaults
+2. the plugin's options
+3. `window.__heapTrackerOptions`
+4. `configure()`
+
+So what the app sets always wins, even over options that reach the runtime
+later, e.g. with a lazily loaded chunk. `window.__heapTracker.getOptions()`
+returns the options in effect.
+
+The Vite plugin and the Next.js wrapper compile the plugin's runtime options
+into the runtime, once. (The Vite plugin then also excludes the runtime from
+the dev server's dependency pre-bundling, so it can reach it.) The Babel plugin
+can't reach the runtime, so it adds a small block to each instrumented file,
+and the first one to run applies it.
 
 ## Compatibility
 
@@ -233,6 +328,7 @@ Runtime options can also be changed live:
 | React Compiler (1.0)                                       | ✅ compiled as usual; see below                                                      |
 | `<Activity mode="hidden">` (React 19.2+)                   | ⚠️ hidden components are reported as leaks; see below                               |
 | React Server Components                                    | ✅ skipped by the Next.js wrapper; ⚠️ Babel plugin: use `skipServerComponents: true` |
+| Production builds (minified)                               | ✅ opt-in, see [Production](#production)                                             |
 | Class components                                           | ❌ not instrumented (PRs welcome)                                                    |
 
 **React Compiler.** Instrumented components and hooks compile as usual. The
@@ -274,19 +370,23 @@ heapMarkers({
                                       //   cleanup fires while still alive
   trackHooks: true,                   // false = components only
   skipServerComponents: false,        // true = skip files without "use client" (RSC)
+  production: false,                  // Vite / Next.js: true = also instrument
+                                      //   production builds (see Production)
 
-  // ── runtime: how leaks are judged/reported (injected into the app) ──
+  // ── runtime: how leaks are judged/reported (see Configuration) ──
   logging: true,                      // false = track silently, no console warnings
   leakAgeMs: 10000,                   // unmounted this long, then still in memory
                                       //   after a garbage collection = "stale"
   suspectThreshold: 1,                // min stale instances before warning/event
-  sweepIntervalMs: 2000,              // how often the sweep runs
+  sweepIntervalMs: 2000,              // how often the sweep runs (ms, > 0;
+                                      //   Infinity = effectively never)
   warnCooldownMs: 30000,              // min gap between warnings for the same component
 });
 ```
 
 Runtime options can also be set before load (`window.__heapTrackerOptions = { … }`,
-e.g. at the top of `main.tsx`) or live (`window.__heapTracker.configure({ … })`).
+e.g. at the top of `main.tsx`) or live (`window.__heapTracker.configure({ … })`),
+both overriding the plugin's (see [Configuration](#configuration)).
 
 ### `window.__heapTracker` API
 
@@ -294,7 +394,8 @@ e.g. at the top of `main.tsx`) or live (`window.__heapTracker.configure({ … })
 | ---- | ------- |
 | `report()` | `console.table` of every component with live instances; also returns the array. |
 | `subscribe(fn)` | Listen for stale-leak events; returns an unsubscribe function. |
-| `configure(opts)` | Update runtime options (e.g. `{ logging: false }`). |
+| `configure(opts)` | Update runtime options (e.g. `{ logging: false }`). Overrides every other source. |
+| `getOptions()` | The runtime options in effect. |
 | `sweep()` | Force an immediate sweep (otherwise every `sweepIntervalMs`). |
 | `forceGc()` | `window.gc?.()` + re-sweep, to get a verdict without waiting for the browser to collect. Needs Chrome started with `--js-flags="--expose-gc"`. |
 

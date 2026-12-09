@@ -95,7 +95,7 @@ describe.each(PIPELINES)(`React Compiler (%s, React ${React.version})`, (_label,
       expect(c.compilerProblems).toEqual([]);
       // Really compiled (memo cache), and really instrumented.
       expect(c.code).toMatch(/compiler-runtime/);
-      expect(c.code).toMatch(/\$Heap\(\)/);
+      expect(c.code).toMatch(/\[Symbol\.toStringTag\]: "\w+\$Heap"/);
     }
 
     const events: LeakEvent[] = [];

@@ -18,3 +18,11 @@ e2e/next/logs/
 # Transient lockfiles from a native (non-Docker) run; installs are fresh each run.
 e2e/package-lock.json
 e2e/fixture/package-lock.json
+# Output of the production-build combos.
+e2e/fixture/dist/
+# Benchmark (bench/): builds, results, install.
+bench/app/dist/
+bench/results/
+bench/package-lock.json
+# Written by playwright/options-reload.spec.ts while it runs.
+e2e/fixture/vite.options-reload.config.mjs

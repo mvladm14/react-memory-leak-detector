@@ -15,7 +15,8 @@
  *
  * What gets instrumented: only the development *browser* compilation, and only
  * project files (not node_modules).
- *   - Dev only, so nothing ships to production builds.
+ *   - Dev only, so nothing ships to production builds, unless the
+ *     `production: true` option opts the production browser build in too.
  *   - Browser only, because that is where the leak tracker runs and because
  *     React Server Components are never compiled for the browser: they can't
  *     call the injected useRef/useEffect, and this keeps them untouched
@@ -37,11 +38,12 @@
  *                       Turbopack dev runs uninstrumented (webpack works).
  *
  * Options: the Babel plugin's options (leakAgeMs, excludeNames, trackHooks, …)
- * plus `engine`, `exclude`, `silent` and `parserPlugins` (documented in
- * ./next.d.ts).
+ * plus `production`, `engine`, `exclude`, `silent` and `parserPlugins`
+ * (documented in ./next.d.ts).
  */
 const path = require("path");
 const { serializeOptions } = require("./lib/next-options");
+const { OPTIONS_FILE, runtimeOptionsOf } = require("./lib/runtime-options");
 
 const LOADER = path.join(__dirname, "lib", "next-loader.js");
 
@@ -50,6 +52,9 @@ const LOADER = path.join(__dirname, "lib", "next-loader.js");
 const WEBPACK_TEST = /\.[cm]?[jt]sx?$/;
 const NODE_MODULES = /[\\/]node_modules[\\/]/;
 const TURBOPACK_GLOB = "*.{js,jsx,ts,tsx,mjs,mts,cjs,cts}";
+// The runtime's placeholder module (./lib/runtime-options.js), for webpack's
+// `test`. Must match `dist/${OPTIONS_FILE}` (tested).
+const OPTIONS_MODULE = /[\\/]dist[\\/]heap-markers-plugin-options\.js$/;
 
 
 /** The app's Next.js version as [major, minor], or null if it can't be read. */
@@ -83,11 +88,11 @@ function turbopackMode(version) {
 }
 
 /** Appends our rule to `rules[glob]`, keeping any rule the app already has. */
-function addTurbopackRule(rules, rule) {
+function addTurbopackRule(rules, glob, rule) {
   const out = { ...(rules || {}) };
-  const existing = out[TURBOPACK_GLOB];
-  if (existing === undefined) out[TURBOPACK_GLOB] = rule;
-  else out[TURBOPACK_GLOB] = [...[].concat(existing), rule];
+  const existing = out[glob];
+  if (existing === undefined) out[glob] = rule;
+  else out[glob] = [...[].concat(existing), rule];
   return out;
 }
 
@@ -100,6 +105,9 @@ function withHeapMarkers(nextConfig = {}, options = {}) {
       withHeapMarkers(await nextConfig(...args), options);
   }
 
+  // `production` stays in the loader options: the loader checks it too.
+  const production = Boolean(options.production);
+  const deliversRuntimeOptions = runtimeOptionsOf(options) !== null;
   const loaderOptions = serializeOptions(options);
   const loader = { loader: LOADER, options: loaderOptions };
   const config = { ...nextConfig };
@@ -110,7 +118,7 @@ function withHeapMarkers(nextConfig = {}, options = {}) {
       typeof userWebpack === "function"
         ? userWebpack(webpackConfig, ctx)
         : webpackConfig;
-    if (ctx && ctx.dev && !ctx.isServer) {
+    if (ctx && (ctx.dev || production) && !ctx.isServer) {
       result.module = result.module || {};
       result.module.rules = result.module.rules || [];
       result.module.rules.unshift({
@@ -120,6 +128,9 @@ function withHeapMarkers(nextConfig = {}, options = {}) {
         enforce: "pre",
         use: [loader],
       });
+      if (deliversRuntimeOptions) {
+        result.module.rules.unshift({ test: OPTIONS_MODULE, use: [loader] });
+      }
     }
     return result;
   };
@@ -131,12 +142,14 @@ function withHeapMarkers(nextConfig = {}, options = {}) {
         ? {
             loaders: [loader],
             condition: {
-              all: ["browser", "development", { not: "foreign" }],
+              all: production
+                ? ["browser", { not: "foreign" }]
+                : ["browser", "development", { not: "foreign" }],
             },
           }
         : {
             // No usable conditions: the loader itself skips production
-            // builds, and the engines skip node_modules.
+            // builds (unless `production`), and the engines skip node_modules.
             loaders: [
               {
                 loader: LOADER,
@@ -145,7 +158,17 @@ function withHeapMarkers(nextConfig = {}, options = {}) {
             ],
           };
     const turbopack = { ...(nextConfig.turbopack || {}) };
-    turbopack.rules = addTurbopackRule(turbopack.rules, rule);
+    turbopack.rules = addTurbopackRule(turbopack.rules, TURBOPACK_GLOB, rule);
+    // Under "conditions" the rule above excludes node_modules, so the
+    // placeholder module needs its own. (Without them, that rule reaches it.)
+    if (mode === "conditions" && deliversRuntimeOptions) {
+      turbopack.rules = addTurbopackRule(turbopack.rules, OPTIONS_FILE, {
+        loaders: [loader],
+        condition: {
+          all: production ? ["browser"] : ["browser", "development"],
+        },
+      });
+    }
     config.turbopack = turbopack;
   } else if (process.env.TURBOPACK && !warnedOldTurbopack && !options.silent) {
     warnedOldTurbopack = true;

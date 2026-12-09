@@ -55,9 +55,12 @@ export default defineConfig({
     },
   ],
   webServer: {
-    // Boot the fixture's Vite dev server. PLUGIN_REACT / HEAP_ENGINE are already
-    // in the environment (set by run.mjs per combo) and inherited here.
-    command: `npm --prefix fixture run dev -- --port ${PORT} --strictPort`,
+    // Boot the fixture's Vite dev server, or with BUILD=1 build it for
+    // production and serve the build. PLUGIN_REACT / HEAP_ENGINE / BUILD are
+    // already in the environment (set by run.mjs per combo) and inherited here.
+    command: process.env.BUILD
+      ? `npm --prefix fixture run build && npm --prefix fixture run preview -- --port ${PORT} --strictPort`
+      : `npm --prefix fixture run dev -- --port ${PORT} --strictPort`,
     url: `http://localhost:${PORT}`,
     reuseExistingServer: !process.env.CI,
     timeout: 120_000,

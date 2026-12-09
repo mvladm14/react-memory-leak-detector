@@ -14,6 +14,9 @@ const path = require("path");
 // The runtime sources import siblings with explicit `.js` extensions (required
 // for the ESM build to load in Node); map them back to the .ts sources.
 const moduleNameMapper = { "^(\\.{1,2}/.*)\\.js$": "$1" };
+// Other checkouts of this repo kept inside it (agent worktrees) have suites of
+// their own.
+const testPathIgnorePatterns = ["/node_modules/", "<rootDir>/.claude/"];
 
 /** @type {import('jest').Config} */
 module.exports = {
@@ -22,6 +25,7 @@ module.exports = {
       displayName: "unit",
       testEnvironment: "jsdom",
       moduleNameMapper,
+      testPathIgnorePatterns,
       testMatch: ["**/__tests__/**/*.test.(js|ts|tsx)"],
       transform: {
         "^.+\\.tsx?$": [
@@ -43,6 +47,7 @@ module.exports = {
       displayName: "gc",
       testEnvironment: "jsdom",
       moduleNameMapper,
+      testPathIgnorePatterns,
       testMatch: ["**/__tests__/**/*.gc.ts"],
       // Sets window.__heapTrackerOptions before the runtime loads, so its
       // one-time "tracker installed" console.info is suppressed for the suite.
