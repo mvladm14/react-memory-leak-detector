@@ -42,7 +42,7 @@ export function Widget() {
     expect(ast.program.directives.map((d) => d.value.value)).toEqual([
       "use client",
     ]);
-    expect(result.code).toContain("function Widget$Heap()");
+    expect(result.code).toContain('[Symbol.toStringTag]: "Widget$Heap"');
   });
 
   it("keeps every directive of a multi-directive prologue, without semicolons", async () => {
@@ -60,9 +60,8 @@ export function Widget() {
     ]);
   });
 
-  it("keeps the prologue when only the runtime-config block is injected", async () => {
-    // No component/hook in the file, but non-default options still emit the
-    // window.__heapTrackerOptions block.
+  it("injects nothing into a component-less file, runtime options or not", async () => {
+    // Runtime options reach the runtime through its own module, never a file.
     const result = await run(
       `"use client";
 import { createContext } from "react";
@@ -70,11 +69,7 @@ export const Ctx = createContext(null);
 `,
       { leakAgeMs: 5000 },
     );
-    const ast = parseOut(result.code);
-    expect(ast.program.directives.map((d) => d.value.value)).toEqual([
-      "use client",
-    ]);
-    expect(result.code).toContain("leakAgeMs: 5000");
+    expect(result).toBeNull();
   });
 
   it("keeps function-level directives in components and nested closures", async () => {
@@ -104,5 +99,32 @@ export function Widget() {
     ]);
     // ...and the closure still captures _heap_.
     expect(result.code).toMatch(/"use strict";?\s*_heap_ && 0;/);
+  });
+});
+
+// The standalone Babel plugin injects the runtime options into instrumented
+// files: the block must go after the prologue too.
+describe("directive prologues (standalone Babel plugin, runtime options)", () => {
+  it('keeps "use client" first when the runtime-options block is injected', () => {
+    const babel = require("@babel/core");
+    const { code } = babel.transformSync(
+      `"use client";
+import { useState } from "react";
+export function Widget() {
+  const [n, setN] = useState(0);
+  return <button onClick={() => setN(n + 1)}>{n}</button>;
+}
+`,
+      {
+        filename: "/app/src/Widget.tsx",
+        babelrc: false,
+        configFile: false,
+        parserOpts: { plugins: ["jsx", "typescript"] },
+        plugins: [[require.resolve("../babel-plugin"), { leakAgeMs: 5000 }]],
+      },
+    );
+    const ast = parseOut(code);
+    expect(ast.program.directives.map((d) => d.value.value)).toEqual(["use client"]);
+    expect(code).toContain("window.__heapTrackerPluginOptions");
   });
 });

@@ -9,6 +9,11 @@ import heapMarkers from "react-memory-leak-detector/vite";
 //   COMPILER     = "1"                run babel-plugin-react-compiler. Only via
 //                                     plugin-react v5's `babel` option (v6
 //                                     dropped it); our transform runs first.
+//   BUILD        = "1"                test a production build: the detector's
+//                                     `production` option is on, and Playwright
+//                                     serves `vite build` output with
+//                                     `vite preview` (minified, React's
+//                                     production build) instead of `vite`.
 const require = createRequire(import.meta.url);
 const alias = process.env.PLUGIN_REACT === "v5" ? "plugin-react-v5" : "plugin-react-v6";
 const reactMod = require(alias);
@@ -35,12 +40,26 @@ export default defineConfig({
     // MUST precede react(): both are enforce:"pre", so with plugin-react v5
     // (which compiles JSX in its own transform) order decides whether markers
     // see the JSX. This is the correct order; the plugin also warns if it isn't.
-    heapMarkers({ engine }),
+    // warnCooldownMs: a runtime option the specs don't depend on, so they can
+    // check it reaches the runtime, once (playwright/leak.spec.ts).
+    heapMarkers({ engine, production: Boolean(process.env.BUILD), warnCooldownMs: 31_000 }),
     react(reactOptions),
   ],
   resolve: { alias: mountAlias },
   server: {
     port: Number(process.env.PORT) || 5173,
     strictPort: true,
+  },
+  preview: {
+    port: Number(process.env.PORT) || 5173,
+    strictPort: true,
+  },
+  build: {
+    // Every page the specs load; `vite build` alone builds only index.html.
+    rolldownOptions: {
+      input: ["index.html", "late.html", "defaults.html"].map((page) =>
+        fileURLToPath(new URL(page, import.meta.url)),
+      ),
+    },
   },
 });

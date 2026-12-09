@@ -13,8 +13,8 @@
 // (the marker lives in a useRef). To avoid losing the app shell, layouts and
 // the landing route for good, `markMounted` / `markUnmounted` adopt a marker
 // they have never seen: the component name is recovered from the marker's
-// constructor (`ComponentName$Heap`), the instance is tracked, and the
-// mount/unmount is then applied normally.
+// `Symbol.toStringTag` (`ComponentName$Heap`), the instance is tracked, and
+// the mount/unmount is then applied normally.
 
 import { getStats, instanceToEntry, live, registry } from "./store.js";
 import type { LiveEntry } from "./types.js";
@@ -46,13 +46,19 @@ export function track(instance: object, componentName: string): void {
 }
 
 /**
- * Recover the component name from a marker created by the babel plugin:
- * `new (function ComponentName$Heap() {})()`. Falls back to "Unknown" when
- * the instance has no named constructor.
+ * Recover the component name from a marker created by the plugin:
+ * `{ [Symbol.toStringTag]: "ComponentName$Heap" }`. Falls back to the
+ * constructor name (markers from plugin versions up to 1.4.2), then "Unknown".
  */
 export function componentNameOf(instance: object): string {
-  const ctor = (instance as { constructor?: unknown }).constructor;
-  const raw = typeof ctor === "function" ? ctor.name : "";
+  const tag = (instance as { [Symbol.toStringTag]?: unknown })[
+    Symbol.toStringTag
+  ];
+  let raw = typeof tag === "string" ? tag : "";
+  if (!raw) {
+    const ctor = (instance as { constructor?: unknown }).constructor;
+    raw = typeof ctor === "function" ? ctor.name : "";
+  }
   if (!raw) return "Unknown";
   return raw.endsWith(MARKER_SUFFIX)
     ? raw.slice(0, -MARKER_SUFFIX.length)

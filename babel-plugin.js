@@ -11,13 +11,14 @@
  *    render-1's marker and miss leaks anchored to later-render closures):
  *      const _heap_ = __heap_useRef(null);
  *      if (_heap_.current === null) {
- *        const _heap_m_ = new (function ComponentName$Heap() {})();
+ *        const _heap_m_ = { [Symbol.toStringTag]: "ComponentName$Heap" };
  *        _heap_.current = _heap_m_;
  *        window.__heapTracker?.track(_heap_m_, "ComponentName");
  *      }
  *    `_heap_` is the ref; the render body never reads `.current` beyond
  *    that check, which keeps the React Compiler willing to compile it (see
- *    injectMarkerVariable).
+ *    injectMarkerVariable). The marker is named by its `Symbol.toStringTag`,
+ *    a string literal, so the name survives minification.
  *
  * 2. Into every nested closure (arrows, function expressions), injects:
  *      _heap_ && 0;
@@ -54,8 +55,8 @@
  *   inject the marker, and register the component function node in a WeakSet.
  * - Phase 2: ArrowFunctionExpression/FunctionExpression visitors run on EVERY
  *   nested function. They check if _heap_ exists in the parent scope chain
- *   and inject `_heap_ && 0` if so. Component-level and marker functions are
- *   skipped via the WeakSet.
+ *   and inject `_heap_ && 0` if so. Component-level functions and our own
+ *   effect closures are skipped via WeakSets.
  */
 /**
  * Plugin options:
@@ -84,9 +85,12 @@
  *                              server components can't call useEffect, so
  *                              injecting it would crash at module-load time.
  *                              Default: false.
- *   logging                  — When false, disables console warnings at runtime
- *                              while still tracking.
- *                              Default: true.
+ *   logging, leakAgeMs, suspectThreshold, sweepIntervalMs, warnCooldownMs
+ *                            — Runtime options (see README). Those that differ
+ *                              from the defaults are injected into instrumented
+ *                              files and applied by the first one that runs.
+ *                              `window.__heapTrackerOptions` and `configure()`
+ *                              override them.
  *
  * Components additionally require a .jsx/.tsx extension and a JSX element in
  * the body — that's structural, not a config option.
@@ -98,25 +102,22 @@ const {
   isReactFile: isReactFileShared,
   isJSOrTSFile: isJSOrTSFileShared,
 } = require("./lib/predicates");
+const { runtimeOptionsOf } = require("./lib/runtime-options");
 
-module.exports = function babelPluginHeapMarkers({ types: t }, options = {}) {
+module.exports = function babelPluginHeapMarkers({ types: t, template }, options = {}) {
   const {
     include = /\.[tj]sx?$/,
     excludeNames = [],
     excludeUnmountTracking = [],
     trackHooks = true,
     skipServerComponents = false,
-    logging = true,
-    leakAgeMs = 10000,
-    suspectThreshold = 1,
-    sweepIntervalMs = 2000,
-    warnCooldownMs = 30000,
+    // Internal: off for the Vite plugin and the Next.js wrapper, which deliver
+    // the runtime options themselves (lib/runtime-options.js).
+    injectRuntimeOptions = true,
   } = options;
 
   // Track function nodes that ARE components or hooks (don't inject _heap_ && 0 into them)
   const instrumentedFunctions = new WeakSet();
-  // Track function nodes that are marker constructors (don't inject _heap_ && 0)
-  const markerConstructors = new WeakSet();
   // Track closures WE injected (the synthetic unmount effect's arrows). Phase 2
   // must skip them: they already reference _heap_ via markMounted/markUnmounted,
   // and because they're inserted via unshiftContainer during Phase 1 the
@@ -351,7 +352,7 @@ module.exports = function babelPluginHeapMarkers({ types: t }, options = {}) {
    * Generates:
    *   const _heap_ = __heap_useRef(null);
    *   if (_heap_.current === null) {
-   *     const _heap_m_ = new (function ComponentName$Heap() {})();
+   *     const _heap_m_ = { [Symbol.toStringTag]: "ComponentName$Heap" };
    *     _heap_.current = _heap_m_;
    *     typeof window !== "undefined" && window.__heapTracker
    *       && window.__heapTracker.track(_heap_m_, "ComponentName");
@@ -375,8 +376,10 @@ module.exports = function babelPluginHeapMarkers({ types: t }, options = {}) {
    * `if (ref.current === null) ref.current = …` form is the lazy
    * initialization the compiler explicitly allows.
    *
-   * The marker constructor is registered in markerConstructors, so Phase 2
-   * skips it.
+   * The marker is a plain object named by its `Symbol.toStringTag`: V8 heap
+   * snapshots list it as `ComponentName$Heap`, and the runtime reads the tag
+   * to name instances it adopts. Unlike a constructor name, the string
+   * literal survives minification.
    */
   function injectMarkerVariable(bodyPath, componentName, state) {
     // Signal to wrappers (e.g. the Vite plugin) that this file was actually
@@ -385,15 +388,14 @@ module.exports = function babelPluginHeapMarkers({ types: t }, options = {}) {
     state.file.metadata.heapMarkers = true;
     const markerName = `${componentName}$Heap`;
 
-    // Build the named function expression node
-    const markerFnExpr = t.functionExpression(
-      t.identifier(markerName), // named constructor — searchable in heap
-      [], // no params
-      t.blockStatement([]) // empty body
-    );
-
-    // Register the marker constructor so it gets skipped by the FunctionExpression visitor
-    markerConstructors.add(markerFnExpr);
+    // { [Symbol.toStringTag]: "ComponentName$Heap" }
+    const markerExpr = t.objectExpression([
+      t.objectProperty(
+        t.memberExpression(t.identifier("Symbol"), t.identifier("toStringTag")),
+        t.stringLiteral(markerName),
+        true // computed
+      ),
+    ]);
 
     // const _heap_ = __heap_useRef(null);
     const heapDeclaration = t.variableDeclaration("const", [
@@ -407,7 +409,7 @@ module.exports = function babelPluginHeapMarkers({ types: t }, options = {}) {
       t.memberExpression(t.identifier("_heap_"), t.identifier("current"));
 
     // if (_heap_.current === null) {
-    //   const _heap_m_ = new (function ComponentName$Heap() {})();
+    //   const _heap_m_ = { [Symbol.toStringTag]: "ComponentName$Heap" };
     //   _heap_.current = _heap_m_;
     //   typeof window !== "undefined" && window.__heapTracker
     //     && window.__heapTracker.track(_heap_m_, "ComponentName");
@@ -418,7 +420,7 @@ module.exports = function babelPluginHeapMarkers({ types: t }, options = {}) {
         t.variableDeclaration("const", [
           t.variableDeclarator(
             t.identifier("_heap_m_"),
-            t.newExpression(markerFnExpr, [])
+            markerExpr
           ),
         ]),
         t.expressionStatement(
@@ -494,8 +496,6 @@ module.exports = function babelPluginHeapMarkers({ types: t }, options = {}) {
   function shouldInjectVoidHeap(fnPath) {
     // Don't inject into instrumented functions (components/hooks) themselves
     if (instrumentedFunctions.has(fnPath.node)) return false;
-    // Don't inject into marker constructors
-    if (markerConstructors.has(fnPath.node)) return false;
     // Don't inject into closures we synthesized (the unmount effect)
     if (syntheticClosures.has(fnPath.node)) return false;
     // Don't inject twice when Babel re-visits a closure after another plugin
@@ -555,54 +555,27 @@ module.exports = function babelPluginHeapMarkers({ types: t }, options = {}) {
           /* eslint-enable no-param-reassign */
         },
         exit(programPath, state) {
-          const emitsConfig =
-            logging === false ||
-            leakAgeMs !== 10000 ||
-            suspectThreshold !== 1 ||
-            sweepIntervalMs !== 2000 ||
-            warnCooldownMs !== 30000;
-
-          if (emitsConfig && !state.skipFile) {
-            const configAst = t.ifStatement(
-              t.binaryExpression(
-                "!==",
-                t.unaryExpression("typeof", t.identifier("window")),
-                t.stringLiteral("undefined")
-              ),
-              t.blockStatement([
-                t.expressionStatement(
-                  t.assignmentExpression(
-                    "=",
-                    t.memberExpression(t.identifier("window"), t.identifier("__heapTrackerOptions")),
-                    t.objectExpression([
-                      t.objectProperty(t.identifier("logging"), t.booleanLiteral(logging)),
-                      t.objectProperty(t.identifier("leakAgeMs"), t.numericLiteral(leakAgeMs)),
-                      t.objectProperty(t.identifier("suspectThreshold"), t.numericLiteral(suspectThreshold)),
-                      t.objectProperty(t.identifier("sweepIntervalMs"), t.numericLiteral(sweepIntervalMs)),
-                      t.objectProperty(t.identifier("warnCooldownMs"), t.numericLiteral(warnCooldownMs)),
-                    ])
-                  )
-                ),
-                t.expressionStatement(
-                  t.logicalExpression(
-                    "&&",
-                    t.memberExpression(t.identifier("window"), t.identifier("__heapTracker")),
-                    t.callExpression(
-                      t.memberExpression(
-                        t.memberExpression(t.identifier("window"), t.identifier("__heapTracker")),
-                        t.identifier("configure")
-                      ),
-                      [t.memberExpression(t.identifier("window"), t.identifier("__heapTrackerOptions"))]
-                    )
-                  )
-                )
-              ])
+          // Runtime options, in instrumented files only. Any of them may run
+          // first, so each carries the block; the first to run applies it. The
+          // runtime ranks it below `window.__heapTrackerOptions` and
+          // `configure()` (src/config.ts).
+          const runtimeOptions = runtimeOptionsOf(options);
+          if (
+            injectRuntimeOptions &&
+            runtimeOptions &&
+            !state.skipFile &&
+            state.needsHeapUseRefImport
+          ) {
+            programPath.unshiftContainer(
+              "body",
+              template.statement.ast(
+                `if (typeof window !== "undefined" && !window.__heapTrackerPluginOptions) {` +
+                  `window.__heapTrackerPluginOptions = ${JSON.stringify(runtimeOptions)};` +
+                  `window.__heapTracker && window.__heapTracker.setPluginOptions && ` +
+                  `window.__heapTracker.setPluginOptions(window.__heapTrackerPluginOptions);` +
+                  `}`
+              )
             );
-            programPath.unshiftContainer("body", configAst);
-            // Injecting the runtime-config block also counts as instrumenting
-            // the file (see injectMarkerVariable).
-            // eslint-disable-next-line no-param-reassign
-            state.file.metadata.heapMarkers = true;
           }
 
           const specifiers = [];

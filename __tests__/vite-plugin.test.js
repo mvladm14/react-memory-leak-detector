@@ -31,6 +31,24 @@ describe("react-memory-leak-detector/vite", () => {
     expect(typeof plugin.transform).toBe("function");
   });
 
+  it("with `production: true`, runs in `vite build` as well as the dev server", () => {
+    // A Vite plugin without `apply` runs in both.
+    expect(heapMarkersVite({ production: true })).not.toHaveProperty("apply");
+    // An explicit `apply` still wins.
+    expect(heapMarkersVite({ production: true, apply: "build" }).apply).toBe("build");
+    expect(heapMarkersVite({ production: false }).apply).toBe("serve");
+  });
+
+  it("instruments the same way with `production: true`", async () => {
+    const dev = await transform(heapMarkersVite({ silent: true }), COMPONENT, "/app/src/MyComponent.tsx");
+    const prod = await transform(
+      heapMarkersVite({ silent: true, production: true }),
+      COMPONENT,
+      "/app/src/MyComponent.tsx",
+    );
+    expect(prod.code).toBe(dev.code);
+  });
+
   it("also exposes a `default` (ESM interop)", () => {
     expect(heapMarkersVite.default).toBe(heapMarkersVite);
   });
@@ -39,7 +57,7 @@ describe("react-memory-leak-detector/vite", () => {
     const plugin = heapMarkersVite();
     const result = await transform(plugin, COMPONENT, "/app/src/MyComponent.tsx");
     expect(result).not.toBeNull();
-    expect(result.code).toContain("function MyComponent$Heap()");
+    expect(result.code).toContain('[Symbol.toStringTag]: "MyComponent$Heap"');
     expect(result.code).toContain("const _heap_ = __heap_useRef(null);");
     expect(result.code).toContain(
       'window.__heapTracker.track(_heap_m_, "MyComponent")',
@@ -134,12 +152,33 @@ describe("react-memory-leak-detector/vite", () => {
     expect(result.code).toContain("MyComponent$Heap");
   });
 
-  it("forwards options to the babel plugin (runtime config injection)", async () => {
-    const plugin = heapMarkersVite({ leakAgeMs: 5000 });
-    const result = await transform(plugin, COMPONENT, "/app/src/MyComponent.tsx");
-    // Non-default options are forwarded to the runtime via __heapTrackerOptions.
-    expect(result.code).toContain("__heapTrackerOptions");
-    expect(result.code).toContain("leakAgeMs: 5000");
+  describe("runtime options (logging, leakAgeMs, …)", () => {
+    const OPTIONS_MODULE =
+      "/app/node_modules/react-memory-leak-detector/dist/heap-markers-plugin-options.js";
+
+    it("are compiled into the runtime's options module, once", async () => {
+      const plugin = heapMarkersVite({ silent: true, leakAgeMs: 5000, logging: false });
+      // Dev requests carry a version query.
+      const result = await transform(plugin, "export default null;", `${OPTIONS_MODULE}?v=1a2b`);
+      expect(result.code).toBe('export default {"logging":false,"leakAgeMs":5000};\n');
+      // Served unbundled in dev, or the transform would never see it.
+      expect(plugin.config()).toEqual({
+        optimizeDeps: { exclude: ["react-memory-leak-detector"] },
+      });
+    });
+
+    it("are not injected into instrumented files", async () => {
+      const plugin = heapMarkersVite({ silent: true, leakAgeMs: 5000 });
+      const result = await transform(plugin, COMPONENT, "/app/src/MyComponent.tsx");
+      expect(result.code).toContain('[Symbol.toStringTag]: "MyComponent$Heap"');
+      expect(result.code).not.toMatch(/__heapTracker\w*Options|5000/);
+    });
+
+    it("leave the runtime alone when none differ from the defaults", async () => {
+      const plugin = heapMarkersVite({ silent: true, leakAgeMs: 10000, logging: true });
+      expect(plugin.config).toBeUndefined();
+      expect(await transform(plugin, "export default null;", OPTIONS_MODULE)).toBeNull();
+    });
   });
 
   it("honors a custom `apply`", () => {

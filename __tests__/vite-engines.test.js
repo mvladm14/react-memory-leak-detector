@@ -26,7 +26,7 @@ const COMPONENT = `
 // Substrings both engines must emit identically — the marker shapes the runtime
 // tracker and heap-snapshot workflow depend on.
 function expectMarkers(code, name) {
-  expect(code).toContain(`function ${name}$Heap()`);
+  expect(code).toContain(`[Symbol.toStringTag]: "${name}$Heap"`);
   expect(code).toContain("const _heap_ = __heap_useRef(null);");
   expect(code).toContain("_heap_.current = _heap_m_;");
   expect(code).toContain(`window.__heapTracker.track(_heap_m_, "${name}")`);
@@ -53,33 +53,21 @@ describe("engine selection", () => {
     expectMarkers(result.code, "MyComponent");
   });
 
-  itOxc("both engines emit runtime config on a component-less react file", async () => {
-    // A file that imports React but declares no component/hook. With a
-    // non-default option the config block must still be emitted, and both
-    // engines must agree — otherwise config coverage depends on which engine ran.
+  itOxc("both engines leave a component-less react file untouched, runtime options or not", async () => {
+    // The runtime options reach the runtime through its own module (see
+    // vite-plugin.test.js), so a file with nothing to instrument stays as is.
     const noComponent = `
       import React from "react";
       export const VERSION = React.version;
     `;
-    const oxc = await transform(
-      heapMarkersVite({ engine: "oxc", leakAgeMs: 5000 }),
-      noComponent,
-      "/app/src/version.ts",
-    );
-    const babel = await transform(
-      heapMarkersVite({ engine: "babel", leakAgeMs: 5000 }),
-      noComponent,
-      "/app/src/version.ts",
-    );
-    expect(oxc).not.toBeNull();
-    expect(babel).not.toBeNull();
-    expect(oxc.code).toContain("__heapTrackerOptions");
-    expect(oxc.code).toContain("leakAgeMs: 5000");
-    expect(babel.code).toContain("__heapTrackerOptions");
-    expect(babel.code).toContain("leakAgeMs: 5000");
-    // No markers, since there is nothing to instrument.
-    expect(oxc.code).not.toContain("$Heap");
-    expect(babel.code).not.toContain("$Heap");
+    for (const engine of ["oxc", "babel"]) {
+      const result = await transform(
+        heapMarkersVite({ engine, silent: true, leakAgeMs: 5000 }),
+        noComponent,
+        "/app/src/version.ts",
+      );
+      expect(result).toBeNull();
+    }
   });
 
   itOxc("both engines leave a component-less react file untouched at default options", async () => {
@@ -113,7 +101,7 @@ describe("engine selection", () => {
       "/app/src/MyComponent.tsx",
     );
     for (const s of [
-      "function MyComponent$Heap()",
+      '[Symbol.toStringTag]: "MyComponent$Heap"',
       "const _heap_ = __heap_useRef(null);",
       "if (_heap_.current === null) {",
       "_heap_.current = _heap_m_;",
@@ -250,14 +238,14 @@ describeOxc("Oxc engine specifics", () => {
     expect(result.code).toContain("B$Heap");
   });
 
-  it("injects runtime config for non-default options", async () => {
+  it("injects no runtime options into files (the runtime module carries them)", async () => {
     const result = await transform(
       heapMarkersVite({ engine: "oxc", leakAgeMs: 5000 }),
       COMPONENT,
       "/app/src/MyComponent.tsx",
     );
-    expect(result.code).toContain("__heapTrackerOptions");
-    expect(result.code).toContain("leakAgeMs: 5000");
+    expect(result.code).toContain('[Symbol.toStringTag]: "MyComponent$Heap"');
+    expect(result.code).not.toMatch(/__heapTracker\w*Options|5000/);
   });
 
   it("returns a usable sourcemap", async () => {
@@ -358,7 +346,7 @@ describe("default-parameter closures (both engines)", () => {
         defaultHookParam,
         "/app/src/useFormat.ts",
       );
-      expect(code).toContain("function useFormat$Heap()");
+      expect(code).toContain('[Symbol.toStringTag]: "useFormat$Heap"');
       expect(code).toMatch(/fmt = \(?v\)? => String\(v\)/);
       expect(count(code)).toBe(1);
     });

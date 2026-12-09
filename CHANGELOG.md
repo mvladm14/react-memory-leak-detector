@@ -7,6 +7,67 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-09
+
+### Added
+
+- **Production builds, opt-in.** `production: true` on the Vite plugin and the
+  Next.js wrapper instruments production builds as well as development, so
+  leaks can be caught in real traffic. Without it both stay dev-only. Server
+  Components stay untouched. The Babel plugin needs no option: add it to the
+  Babel config your production build uses. See the README's new "Production"
+  section.
+- **`window.__heapTracker.getOptions()`** returns the runtime options in
+  effect.
+
+### Changed
+
+- **Runtime options passed to a plugin reach the runtime once, and what the
+  app sets wins.** Both engines used to prepend an options block to every file
+  that imported React. Each copy overwrote `window.__heapTrackerOptions` and
+  called `configure()`, so the plugin's options overrode the app's own, and a
+  lazily loaded chunk undid the app's `configure()` calls.
+  - The Vite plugin and the Next.js wrapper now compile the options into the
+    runtime and inject nothing into files. On Vite, the runtime is excluded
+    from the dev server's dependency pre-bundling for this.
+  - The standalone Babel plugin still injects a block, but only into
+    instrumented files, and only the first one to run applies it. It sets
+    `window.__heapTrackerPluginOptions`, never `window.__heapTrackerOptions`.
+  - The runtime layers its sources, each overriding the ones before: defaults,
+    plugin options, `window.__heapTrackerOptions`, `configure()`. **This
+    reverses the precedence between the plugin's options and
+    `window.__heapTrackerOptions`**: the app's now win.
+- **The marker survives minification.** It is now
+  `{ [Symbol.toStringTag]: "ComponentName$Heap" }` instead of an instance of a
+  named constructor, whose name every minifier drops. Heap snapshots list
+  `ComponentName$Heap` as before, in minified builds too, and components
+  rendered before the runtime loaded are no longer reported as `Unknown`
+  there. Markers compiled by earlier versions are still recognized.
+- **The runtime never throws in browsers it doesn't support.** Without
+  `WeakRef` or `FinalizationRegistry` (before Chrome 84, Firefox 79, Safari
+  14.1) it installs nothing and the app runs as usual.
+
+### Fixed
+
+- **A `sweepIntervalMs` the sweep loop can't use no longer makes it spin.**
+  `setInterval` runs a delay of 0, a negative one, NaN, or 2^31 ms or more as
+  0. A value that isn't a positive number is now ignored with a console
+  warning, and larger ones are capped at 2^31 - 1 ms.
+
+### Internal
+
+- New Jest suites run real garbage collection on minified output
+  (`production.gc.ts`, `production-late.gc.ts`: terser, esbuild, SWC and Oxc,
+  React's production build, minified runtime) and cover the option layers
+  (`runtime-options.test.ts`). `terser`, `esbuild`, `@swc/core` and
+  `oxc-minify` are new devDependencies.
+- The Vite e2e matrix has five production-build combos (`…:build`) and a
+  heap-snapshot check; the Next.js matrix has five (`…:production`). New
+  `options-reload.spec.ts` checks that an edited plugin option reaches the
+  page after a normal reload.
+- New `bench/` (`node bench/run.mjs`) measures what the detector costs a
+  production build.
+
 ## [1.4.2] - 2026-11-10
 
 ### Fixed
@@ -450,7 +511,8 @@ leakAgeMs, at }` only for stale leaks (instances unmounted ≥ `leakAgeMs` ago
   `subscribers`, `sweep`) with `runtime.ts` as the entry that wires the API
   and starts the sweep loop. No change to the public surface.
 
-[Unreleased]: https://github.com/mvladm14/react-memory-leak-detector/compare/v1.4.2...HEAD
+[Unreleased]: https://github.com/mvladm14/react-memory-leak-detector/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/mvladm14/react-memory-leak-detector/compare/v1.4.2...v1.5.0
 [1.4.2]: https://github.com/mvladm14/react-memory-leak-detector/compare/v1.4.1...v1.4.2
 [1.4.1]: https://github.com/mvladm14/react-memory-leak-detector/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/mvladm14/react-memory-leak-detector/compare/v1.3.1...v1.4.0

@@ -27,7 +27,7 @@
  * markers — the React plugin does its normal transform afterward.
  *
  * Usage (dev-only by default — `apply: "serve"`, so markers are stripped from
- * production builds automatically):
+ * production builds automatically; `production: true` instruments builds too):
  *
  *   import { defineConfig } from "vite";
  *   import react from "@vitejs/plugin-react";
@@ -47,14 +47,29 @@
  *   engine        — "oxc" | "babel". Default: auto-detect (prefer Oxc).
  *   include       — RegExp of files to transform.   Default: /\.[cm]?[jt]sx?$/
  *   exclude       — RegExp of files to skip.         Default: none
- *   apply         — Vite `apply` ("serve"|"build"|fn). Default: "serve" (dev).
+ *   production    — Also instrument `vite build` output. The markers survive
+ *                   minification. Default: false.
+ *   apply         — Vite `apply` ("serve"|"build"|fn). Overrides `production`.
+ *                   Default: "serve" (dev), or both with `production: true`.
  *   silent        — Suppress the one-line "using <engine> engine" banner.
  *                   Default: false.
  *   parserPlugins — Extra @babel/parser plugins (Babel engine only; the Oxc
  *                   engine parses TS/JSX/decorators natively and ignores it).
  */
 
+const path = require("path");
 const { createEngine } = require("./lib/engine");
+const {
+  isOptionsModule,
+  optionsModuleSource,
+  runtimeOptionsOf,
+} = require("./lib/runtime-options");
+
+const PACKAGE_NAME = "react-memory-leak-detector";
+// What the runtime's import of its placeholder module resolves to. Virtual, so
+// the browser revalidates it: the dev server marks node_modules files
+// immutable, which would keep stale options until a hard refresh.
+const VIRTUAL_OPTIONS = "\0react-memory-leak-detector:plugin-options";
 
 // React transform plugins that may compile JSX away before our markers run.
 const REACT_PLUGIN_NAMES = new Set([
@@ -107,10 +122,49 @@ function withOrderingGuard(plugin, silent) {
   return { ...plugin, configResolved: makeOrderingGuard(plugin.name, silent) };
 }
 
+/**
+ * Delivers the runtime options (logging, leakAgeMs, …) once, by replacing the
+ * runtime's placeholder module with them (see ./lib/runtime-options.js).
+ */
+function withRuntimeOptions(plugin, runtimeOptions) {
+  if (!runtimeOptions) return plugin;
+  const source = optionsModuleSource(runtimeOptions);
+  return {
+    ...plugin,
+    // Plugins never see inside pre-bundled dependencies: serve the runtime
+    // unbundled so its import of the placeholder reaches `resolveId` below.
+    config() {
+      return { optimizeDeps: { exclude: [PACKAGE_NAME] } };
+    },
+    resolveId(id, importer) {
+      if (importer && id.startsWith(".")) {
+        const file = path.resolve(path.dirname(importer.split("?", 1)[0]), id);
+        if (isOptionsModule(file)) return VIRTUAL_OPTIONS;
+      }
+      return null;
+    },
+    load(id) {
+      return id === VIRTUAL_OPTIONS ? source : null;
+    },
+    // Fallback, if another plugin resolved the placeholder first.
+    transform(code, id) {
+      if (isOptionsModule(id)) return { code: source, map: null };
+      return plugin.transform.call(this, code, id);
+    },
+  };
+}
+
 module.exports = function heapMarkersVite(options = {}) {
+  const { production = false, ...engineOptions } = options;
   // Engine selection (explicit, or Oxc with a Babel fallback) lives in
   // ./lib/engine so the Next.js integration shares it.
-  return withOrderingGuard(createEngine(options), Boolean(options.silent));
+  const plugin = withRuntimeOptions(
+    createEngine(engineOptions),
+    runtimeOptionsOf(engineOptions),
+  );
+  // A plugin without `apply` runs in dev and build. An explicit `apply` wins.
+  if (production && options.apply === undefined) delete plugin.apply;
+  return withOrderingGuard(plugin, Boolean(options.silent));
 };
 
 module.exports.default = module.exports;

@@ -11,8 +11,8 @@ import type { HeapMarkersOptions } from "./babel-plugin";
  * browser in development gets a heap marker + unmount-tracking effect. Works
  * with SWC or Babel, webpack (any Next) and Turbopack (Next 16+; on Next
  * 15.3–15.x only `"use client"` files are instrumented; earlier versions are
- * not supported under Turbopack). Server Components and production builds are
- * left untouched.
+ * not supported under Turbopack). Server Components are left untouched, and so
+ * are production builds unless `production: true`.
  *
  *   import withHeapMarkers from "react-memory-leak-detector/next";
  *   export default withHeapMarkers(nextConfig, { leakAgeMs: 5000 });
@@ -30,6 +30,13 @@ declare function withHeapMarkers<C extends object>(
 
 declare namespace withHeapMarkers {
   export interface HeapMarkersNextOptions extends HeapMarkersOptions {
+    /**
+     * Also instrument the production browser build (`next build`), to detect
+     * leaks in real traffic. The injected markers survive minification. Load
+     * the runtime in production too for anything to be reported.
+     * @default false
+     */
+    production?: boolean;
     /**
      * Which marker engine to use: `"oxc"` (oxc-parser, no Babel) or `"babel"`
      * (`@babel/core`). When omitted, prefers `"oxc"` and falls back to

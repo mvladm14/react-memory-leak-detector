@@ -33,7 +33,7 @@ describe("babel-plugin-heap-markers", () => {
     // Check marker initialization
     expect(result).toContain("const _heap_ = __heap_useRef(null);");
     expect(result).toContain("if (_heap_.current === null) {");
-    expect(result).toContain("const _heap_m_ = new function MyComponent$Heap() {}();");
+    expect(result).toContain('const _heap_m_ = {\n      [Symbol.toStringTag]: "MyComponent$Heap"\n    };');
     expect(result).toContain("_heap_.current = _heap_m_;");
     expect(result).toContain('window.__heapTracker.track(_heap_m_, "MyComponent")');
     // The React Compiler bails out on `var` and on reading a ref during
@@ -214,7 +214,7 @@ describe("default-parameter closures", () => {
     `;
     const result = transform(code);
     // Still instrumented…
-    expect(result).toContain("function Item$Heap()");
+    expect(result).toContain('[Symbol.toStringTag]: "Item$Heap"');
     // …the default is emitted verbatim…
     expect(result).toContain("onSelect = () => {}");
     // …and the body closure is the only capture.
@@ -230,7 +230,7 @@ describe("default-parameter closures", () => {
       }
     `;
     const result = transform(code);
-    expect(result).toContain("function useFormat$Heap()");
+    expect(result).toContain('[Symbol.toStringTag]: "useFormat$Heap"');
     expect(result).toContain("fmt = v => String(v)");
     expect((result.match(/_heap_ && 0;/g) || []).length).toBe(1);
   });
@@ -241,7 +241,7 @@ describe("default-parameter closures", () => {
       const Item = ({ onClick = () => 1 }) => <button onClick={() => onClick()} />;
     `;
     const result = transform(code);
-    expect(result).toContain("function Item$Heap()");
+    expect(result).toContain('[Symbol.toStringTag]: "Item$Heap"');
     expect(result).toContain("onClick = () => 1");
     expect((result.match(/_heap_ && 0;/g) || []).length).toBe(1);
   });
@@ -255,7 +255,7 @@ describe("default-parameter closures", () => {
       }
     `;
     const result = transform(code);
-    expect(result).toContain("function List$Heap()");
+    expect(result).toContain('[Symbol.toStringTag]: "List$Heap"');
     expect(result).not.toContain("_heap_ && 0;");
   });
 
@@ -285,7 +285,9 @@ describe("default-parameter closures", () => {
       ],
       plugins: [[plugin, {}]],
     }).code;
-    expect(out).toContain("function Item$Heap()");
+    // Old targets lower the computed `[Symbol.toStringTag]` key to a
+    // `_defineProperty({}, Symbol.toStringTag, "Item$Heap")` helper call.
+    expect(out).toContain('"Item$Heap"');
     // The lowered default `function (s) { ... }` must carry no capture. (The
     // onClick arrow inside the IIFE, and the IIFE itself, legitimately do.)
     expect(out).toMatch(/function \(s\) \{\s*return s \+ "!";/);
@@ -339,7 +341,7 @@ describe("default-parameter closures", () => {
     `;
     for (const targets of [{ ie: 11 }, {}]) {
       const { out, text } = compileAndRender(code, targets);
-      expect(out).toContain("function Item$Heap()");
+      expect(out).toContain('"Item$Heap"');
       // No capture in any lowered default: m(), run(), the generator.
       expect(out).not.toMatch(/function m\(cb\) \{\s*_heap_ && 0;/);
       expect(out).not.toMatch(/run\(\) \{\s*_heap_ && 0;/);
@@ -360,7 +362,7 @@ describe("default-parameter closures", () => {
       }
     `;
     const { out, text } = compileAndRender(code, { chrome: "50" });
-    expect(out).toContain("function Item$Heap()");
+    expect(out).toContain('[Symbol.toStringTag]: "Item$Heap"');
     expect(out).toMatch(/function Item\(\{/); // params were kept
     expect(out).toContain("_asyncToGenerator"); // the default was lowered in place
     expect(out).not.toContain("_heap_ && 0;");
@@ -381,7 +383,7 @@ describe("default-parameter closures", () => {
     `;
     for (const targets of [{ edge: "15" }, { ie: 11 }, { chrome: "100" }]) {
       const { out, text } = compileAndRender(code, targets);
-      expect(out).toContain("function Item$Heap()");
+      expect(out).toContain('"Item$Heap"');
       expect(text).toBe("5:2,4");
     }
     // Under Edge 15 the declaration really is `const` and really comes after

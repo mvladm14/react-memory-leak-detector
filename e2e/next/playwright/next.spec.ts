@@ -14,6 +14,7 @@ declare global {
       report(): ReportRow[];
       forceGc(): void;
       subscribe(fn: (e: LeakEvent) => void): () => void;
+      getOptions(): Record<string, unknown>;
     };
     __heapTrackerOptions?: Record<string, unknown>;
     __e2e?: { events: LeakEvent[] };
@@ -118,11 +119,13 @@ test.describe(`Next.js integration: ${COMBO}`, () => {
     // useRef/useEffect injected, which Next refuses to compile).
     await expect(page.getByTestId("server-rendered")).toBeVisible();
 
-    // withHeapMarkers() options reached the runtime.
-    const options = await page.evaluate(() => window.__heapTrackerOptions);
+    // withHeapMarkers() options reached the runtime (through its own options
+    // module: the loader has to reach it in node_modules).
+    const options = await page.evaluate(() => window.__heapTracker!.getOptions());
     expect(options, `plugin options should be forwarded (${COMBO})`).toMatchObject({
       leakAgeMs: 0,
       warnCooldownMs: 0,
+      sweepIntervalMs: 3_600_000,
     });
 
     await expectLeakFlagged(page, warnings);

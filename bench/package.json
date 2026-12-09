@@ -1,0 +1,17 @@
+{
+  "name": "react-memory-leak-detector-bench",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "Measures what the detector costs a production build: bundle size, render time, memory, and the runtime's own work. See README.md.",
+  "scripts": {
+    "bench": "node run.mjs"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^6.0.0",
+    "playwright-core": "^1.62.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "vite": "^8.0.0"
+  }
+}

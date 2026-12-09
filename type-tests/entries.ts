@@ -32,6 +32,7 @@ const viteOpts: HeapMarkersViteOptions = {
   engine: "oxc",
   exclude: /node_modules/,
   apply: "serve",
+  production: true,
   silent: false,
   parserPlugins: ["decorators-legacy"],
 };
@@ -46,6 +47,7 @@ const nextOpts: HeapMarkersNextOptions = {
   ...babelOpts,
   engine: "babel",
   exclude: /generated/,
+  production: true,
   silent: true,
 };
 interface MyNextConfig {
@@ -72,6 +74,9 @@ if (typeof window !== "undefined") {
     void event.stale;
   });
   void unsubscribe;
+  // README: check which options are in effect.
+  const effective: HeapTrackerOptions | undefined = window.__heapTracker?.getOptions();
+  void effective;
 }
 
 // README "Import the runtime": subscribe once the dynamic import has resolved.
