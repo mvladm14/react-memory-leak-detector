@@ -20,6 +20,7 @@
 //   node run.mjs                 # full matrix
 //   node run.mjs v6:oxc v5:babel:react17 v5:oxc:react19-compiler v6:oxc:build
 //                                # only the listed combos
+//   node run.mjs --shard=2/8     # one of eight parts of the matrix, as in CI
 //   SKIP_INSTALL=1 node run.mjs  # reuse an already-prepared fixture/e2e install
 //   CHROMIUM_PATH=/path/to/chrome node run.mjs   # use a local browser
 
@@ -27,6 +28,7 @@ import { execSync } from "node:child_process";
 import { readdirSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { selectCombos } from "./select-combos.mjs";
 
 const E2E = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(E2E, "..");
@@ -71,15 +73,7 @@ const idOf = (c) =>
   (c.BUILD ? ":build" : "") +
   (c.BUILD === "attribution" ? "-attribution" : "");
 
-// Optional combo filter from argv, e.g. "v6:oxc".
-const wanted = process.argv.slice(2);
-const combos = wanted.length
-  ? ALL.filter((c) => wanted.includes(idOf(c)))
-  : ALL;
-if (!combos.length) {
-  console.error(`No combos matched ${JSON.stringify(wanted)}. Valid: ${ALL.map(idOf).join(", ")}`);
-  process.exit(2);
-}
+const combos = selectCombos(ALL, idOf);
 
 if (!process.env.SKIP_INSTALL) {
   console.log("→ Building + packing the detector…");
