@@ -145,22 +145,35 @@ components:
 - **retainers** — what the stale instances registered and never
   undid (see [Finding the cause](#finding-the-cause)).
 
-Prefer to handle leaks yourself — a debug overlay, your logger, Sentry? Subscribe:
+### Send leaks to your logger
+
+To handle leaks yourself (a debug overlay, your logger, Sentry), subscribe once,
+anywhere after the runtime import:
 
 ```ts
-const unsubscribe = window.__heapTracker?.subscribe((event) => {
-  // { type, component, stale, live, leakAgeMs, at, retainers }
-  Sentry.captureMessage(`heap-leak:${event.component}`, { extra: event });
+window.__heapTracker?.subscribe((event) => {
+  // e.g. "leak: UserCard" or "still-running: UserCard"
+  Sentry.captureMessage(`${event.type}: ${event.component}`, { extra: event });
 });
 ```
 
-Events of type `"leak"` fire only for stale components and are debounced per component. Like the
-warnings, they wait for a garbage collection, so components that are merely
-waiting to be collected don't reach your logger. The global
-is typed as optional: it doesn't exist in production builds that didn't opt in,
-nor before the runtime has loaded if you load it with a dynamic `import()`
-(subscribe from its `.then()` in that case).
-`configure({ logging: false })` keeps the events but silences the console.
+There are two types of event:
+
+| `event.type` | Meaning | Cause, in | Sent |
+| --- | --- | --- | --- |
+| `"leak"` | Unmounted instances are still in memory after a garbage collection. | `event.retainers` | Again every `warnCooldownMs` (30 s) while it leaks. |
+| `"still-running"` | The component was freed, but [something it started still runs](#still-running-after-unmount). | `event.stillRunning` | Once, and again only when there are more. |
+
+Both also have `component`, `stale` and `live` (instance counts), `leakAgeMs` and
+`at` (a timestamp). The cause is a list like
+`[{ owner: "UserCard › usePolling", kind: "setInterval", count: 1 }]`; see
+[Finding the cause](#finding-the-cause). It needs attribution, as do `"still-running"`
+events: on in development, [opt-in in production](#production).
+
+`subscribe` returns a function that unsubscribes. Keep the `?.`: the tracker doesn't
+exist in production builds that didn't opt in, nor before the runtime has loaded
+if you load it with a dynamic `import()` (subscribe from its `.then()` in that case).
+`logging: false` silences the console and keeps the events.
 
 ## When leaks are reported
 
@@ -248,19 +261,11 @@ of their own:
 [heap-leak] Still running after unmount: UserCard — setInterval ×3 (UserCard). The component unmounted >10s ago and was freed, but nothing stopped this
 ```
 
-and an event of type `"still-running"`, to the same `subscribe()` listeners:
+and an [event](#send-leaks-to-your-logger) of type `"still-running"`. Stop the timer
+when the component unmounts, as you would for a leak.
 
-```ts
-window.__heapTracker?.subscribe((event) => {
-  if (event.type === "still-running") {
-    event.component;    // "UserCard"
-    event.stillRunning; // [{ owner: "UserCard", kind: "setInterval", count: 3 }]
-  }
-});
-```
-
-Sometimes that is on purpose (a token refresh that should run for good), so a
-listener is told of each once, and again only when there are more of them. One that
+Sometimes it is on purpose (a token refresh that should run for good), so each is
+reported once, and again only when there are more of them. A listener that
 subscribes later is told what was found before. In `report()`, such a component has
 a row with `stillRunning`, even if no instance of it is in memory.
 
@@ -319,21 +324,16 @@ heapMarkers({
 
 With Next.js, pass the same as `withHeapMarkers(nextConfig, { production: { … } })`.
 The app's first line stays as it is, `import "react-memory-leak-detector/runtime"`.
-Send the events somewhere you'll see them, anywhere after it:
+[Subscribe](#send-leaks-to-your-logger) after it to send the events somewhere you'll
+see them.
 
-```js
-window.__heapTracker?.subscribe((event) => {
-  Sentry.captureMessage(`heap-leak:${event.type}:${event.component}`, { extra: event });
-});
-```
-
-All three are optional, and `production: true` is short for none of them: every page
+All three options can be left out, and `production: true` is short for none of them: every page
 load, with console warnings, and without attribution. The other
 [runtime options](#configuration) can be set in there as well, for production only.
 
 - **`sampleRate`** is drawn once per page load, when the runtime loads. In a page load
   that is left out, the runtime installs nothing: `window.__heapTracker` is
-  undefined (hence the `?.`), and no function is patched. To decide yourself, set
+  undefined, and no function is patched. To decide yourself, set
   `window.__heapTrackerOptions = { sampleRate: 1 }` in a `<script>` before the app's,
   for your own staff, say.
 - **`attribution`** is separate because of what it does in your users' browsers: in the
@@ -523,16 +523,12 @@ both overriding the plugin's (see [Configuration](#configuration)).
 | Call | Purpose |
 | ---- | ------- |
 | `report()` | `console.table` of every component with live instances; also returns the array. |
-| `subscribe(fn)` | Listen for leaks, and for what still runs after its component was freed (with attribution); returns an unsubscribe function. |
+| `subscribe(fn)` | Listen for [leak events](#send-leaks-to-your-logger); returns an unsubscribe function. |
 | `registrations()` | Every active timer, listener, promise and observer, and who registered it (with attribution). |
 | `configure(opts)` | Update runtime options (e.g. `{ logging: false }`). Overrides every other source. |
 | `getOptions()` | The runtime options in effect. |
 | `sweep()` | Force an immediate sweep (otherwise every `sweepIntervalMs`). |
 | `forceGc()` | `window.gc?.()` + re-sweep, to get a verdict without waiting for the browser to collect. Needs Chrome started with `--js-flags="--expose-gc"`. |
-
-Leak event shape: `{ type, component, stale, live, leakAgeMs, at }`, plus `retainers`
-(type `"leak"`) or `stillRunning` (type `"still-running"`) with attribution. `component` matches
-the `ComponentName$Heap` marker in heap snapshots.
 
 ### Engines (Vite plugin and Next.js wrapper)
 
