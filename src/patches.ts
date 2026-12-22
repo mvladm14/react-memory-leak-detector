@@ -8,17 +8,18 @@
 // The page must not be able to tell. Arguments, `this`, return values, errors,
 // listener de-duplication and removal all stay the native function's.
 //
-// Every wrapper is a function named `heapTrackerCallback`. In a heap snapshot it
-// sits between the browser's timer or listener and the component's own callback,
-// and the name says what it is. For the same reason, nothing here holds a
-// callback or wrapper strongly: the snapshot would show this module as a
-// retainer next to the real one.
+// A heap snapshot must show what is reported. Every wrapper is a function named
+// `heapTrackerCallback`, between the browser's timer or listener and the
+// component's own callback, and carries an object named after the registration,
+// such as `Card$setInterval` (see `nameInSnapshot`). Nothing else here holds a
+// callback or wrapper strongly: the snapshot would show this module as a retainer
+// next to the real one.
 //
 // Not patched, on purpose: `queueMicrotask`, which React flushes updates in.
 // Owning those would attribute one component's effects to whichever component
 // called `setState`.
 
-import { describe, record, release, type Registration } from "./ledger.js";
+import { describe, pathOf, record, release, type Registration } from "./ledger.js";
 import { currentOwner, runAs } from "./owner.js";
 import type { LiveEntry, RegistrationKind } from "./types.js";
 
@@ -31,6 +32,33 @@ function replace(object: any, name: string, patched: AnyFunction): void {
   Object.defineProperty(patched, "name", { value: native.name, configurable: true });
   Object.defineProperty(patched, "length", { value: native.length, configurable: true });
   object[name] = patched;
+}
+
+/**
+ * Make a registration findable in a heap snapshot by its owner's name, like a
+ * marker is (`Card$Heap`). A registration can outlive its component, and then
+ * nothing else in the snapshot has that name.
+ *
+ * Only the wrapper may hold the object: it is then there exactly as long as the
+ * browser holds the wrapper, and its retainers are what the browser holds it by.
+ */
+const snapshotObject = (
+  owner: LiveEntry,
+  kind: RegistrationKind,
+  callback?: unknown,
+): object => ({
+  [Symbol.toStringTag]: `${pathOf(owner)}$${kind}`,
+  // The wrapper holds it anyway. Here, the snapshot links to its source.
+  callback,
+});
+
+function nameInSnapshot(
+  wrapper: AnyFunction & { registration?: object },
+  owner: LiveEntry | null,
+  kind: RegistrationKind,
+  callback?: unknown,
+): void {
+  wrapper.registration = owner ? snapshotObject(owner, kind, callback) : undefined;
 }
 
 // ── Timers and frames ───────────────────────────────────────────────────────
@@ -59,6 +87,7 @@ function patchScheduler(
         }
         return runAs(owner, () => callback.apply(this, callbackArgs));
       };
+      nameInSnapshot(args[0], owner, name, callback);
       const id = native.apply(window, args);
       active.set(id, registration);
       return id;
@@ -196,6 +225,7 @@ function patchListeners(): void {
       else byTarget.set(target, [slot]);
     }
     wrapper ??= createWrapper(slot, callback);
+    nameInSnapshot(wrapper, owner, "addEventListener", callback);
     args[1] = wrapper;
     nativeAdd.apply(target, args);
 
@@ -258,11 +288,9 @@ function patchPromises(): void {
     // The target is the reaction itself, which the promise drops once it
     // settles. That covers a promise that settles the way we have no handler
     // for, without adding one.
-    registration = record(
-      owner,
-      "promise",
-      typeof onFulfilled === "function" ? onFulfilled : onRejected,
-    );
+    const reaction = typeof onFulfilled === "function" ? onFulfilled : onRejected;
+    registration = record(owner, "promise", reaction);
+    nameInSnapshot(reaction, owner, "promise", args.find((a) => typeof a === "function"));
     return nativeThen.call(this, onFulfilled, onRejected);
   });
 }
@@ -271,34 +299,48 @@ function patchPromises(): void {
 export function recordAwait(owner: LiveEntry, value: unknown): void {
   if (!(value instanceof Promise) || value.constructor !== Promise) return;
   const registration = record(owner, "await", value);
-  const settled = () => release(registration);
+  const settled = function heapTrackerCallback() {
+    release(registration);
+  };
+  nameInSnapshot(settled, owner, "await");
   // `await` is about to handle the rejection as well, so this hides none.
   nativeThen.call(value, settled, settled);
 }
 
 // ── Observers ───────────────────────────────────────────────────────────────
 
-type Observed = { target: WeakRef<object>; registration: Registration };
+type Observed = {
+  target: WeakRef<object>;
+  registration: Registration;
+  /** Its object in `ObserverWrapper.registrations`. */
+  snapshot: WeakRef<object>;
+};
+
+/** Stands in for an observer's callback; `registrations` as `registration` above. */
+type ObserverWrapper = AnyFunction & { registrations?: object[] };
 
 function patchObserver(name: RegistrationKind): void {
   const Native = globals[name];
   if (typeof Native !== "function") return;
+
+  const wrappers = new WeakMap<object, WeakRef<ObserverWrapper>>();
 
   // A Proxy, so `instanceof`, subclasses and statics keep working.
   globals[name] = new Proxy(Native, {
     construct(target, args, newTarget) {
       const owner = currentOwner();
       const callback = args[0];
-      const wrapped =
-        owner && typeof callback === "function"
-          ? [
-              function heapTrackerCallback(this: unknown, ...callbackArgs: unknown[]) {
-                return runAs(owner, () => callback.apply(this, callbackArgs));
-              },
-              ...args.slice(1),
-            ]
-          : args;
-      return Reflect.construct(target, wrapped, newTarget);
+      if (typeof callback !== "function") {
+        return Reflect.construct(target, args, newTarget);
+      }
+      // Also when no component owns the observer: one may use it later.
+      const wrapper: ObserverWrapper = function heapTrackerCallback(...callbackArgs) {
+        const call = () => callback.apply(this, callbackArgs);
+        return owner ? runAs(owner, call) : call();
+      };
+      const observer = Reflect.construct(target, [wrapper, ...args.slice(1)], newTarget);
+      wrappers.set(observer, new WeakRef(wrapper));
+      return observer;
     },
   });
 
@@ -318,7 +360,11 @@ function patchObserver(name: RegistrationKind): void {
     let list = observed.get(this);
     if (!list) observed.set(this, (list = []));
     if (!list.some((o) => o.target.deref() === target)) {
+      const snapshot = snapshotObject(owner, name);
+      const wrapper = wrappers.get(this)?.deref();
+      if (wrapper) wrapper.registrations = [...(wrapper.registrations ?? []), snapshot];
       list.push({
+        snapshot: new WeakRef(snapshot),
         target: new WeakRef(target),
         registration: record(
           owner,
@@ -334,8 +380,14 @@ function patchObserver(name: RegistrationKind): void {
   const end = (observer: object, ended: (o: Observed) => boolean) => {
     const list = observed.get(observer);
     if (!list) return;
-    list.filter(ended).forEach((o) => release(o.registration));
+    const over = list.filter(ended);
+    over.forEach((o) => release(o.registration));
     observed.set(observer, list.filter((o) => !ended(o)));
+    const wrapper = wrappers.get(observer)?.deref();
+    if (wrapper) {
+      const gone = over.map((o) => o.snapshot.deref());
+      wrapper.registrations = wrapper.registrations?.filter((r) => !gone.includes(r));
+    }
   };
   if (unobserve) {
     replace(proto, "unobserve", function (this: any, ...args) {

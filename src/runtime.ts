@@ -37,7 +37,7 @@ import {
 import { extension } from "./extension.js";
 import { markMounted, markUnmounted, track } from "./lifecycle.js";
 import { forceGc, report, sweep } from "./sweep.js";
-import { subscribe, subscribeOrphans } from "./subscribers.js";
+import { subscribe } from "./subscribers.js";
 import { supported } from "./support.js";
 import type { HeapTrackerOptions, TrackerApi } from "./types.js";
 
@@ -45,8 +45,6 @@ export type {
   HeapTrackerOptions,
   LeakEvent,
   LeakListener,
-  OrphanEvent,
-  OrphanListener,
   RegistrationKind,
   RegistrationRow,
   Retainer,
@@ -62,7 +60,6 @@ const api: TrackerApi = {
   configure,
   getOptions,
   subscribe,
-  subscribeOrphans,
   registrations: () => extension.current?.registrations() ?? [],
   setPluginOptions,
 };

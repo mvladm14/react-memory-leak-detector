@@ -27,6 +27,12 @@ export type ComponentStats = {
 };
 
 export type LeakEvent = {
+  /**
+   * - `"leak"`: unmounted instances are still in memory (`stale` of them).
+   * - `"still-running"`: the instances were freed, but something they registered
+   *   still runs (`stillRunning`). Development only.
+   */
+  type: "leak" | "still-running";
   /** Component / hook name (matches `ComponentName` in the `ComponentName$Heap` heap-snapshot marker). */
   component: string;
   /**
@@ -43,9 +49,14 @@ export type LeakEvent = {
   /**
    * What the stale instances registered and never undid: the prime suspects.
    * Empty when none is left, so something else holds them. Absent without
-   * attribution (production builds).
+   * attribution (production builds), and in `"still-running"` events.
    */
   retainers?: Retainer[];
+  /**
+   * In `"still-running"` events: what the component registered that still runs
+   * although it unmounted ≥ leakAgeMs ago and was freed.
+   */
+  stillRunning?: Retainer[];
 };
 
 export type LeakListener = (event: LeakEvent) => void;
@@ -73,23 +84,6 @@ export type Retainer = {
   count: number;
 };
 
-export type OrphanRow = Retainer & {
-  /** The component it belongs to: the first name in `owner`. */
-  component: string;
-};
-
-/**
- * Something still runs although its component unmounted ≥ leakAgeMs ago and
- * was freed. Not a leak of the component, so never part of a `LeakEvent`.
- */
-export type OrphanEvent = OrphanRow & {
-  leakAgeMs: number;
-  /** Timestamp (ms since epoch) at which the event was fired. */
-  at: number;
-};
-
-export type OrphanListener = (event: OrphanEvent) => void;
-
 /** One entry of the ledger: `window.__heapTracker.registrations()`. */
 export type RegistrationRow = {
   owner: string;
@@ -113,6 +107,8 @@ export type ReportRow = {
   lastRenderSecsAgo: number;
   /** See `LeakEvent.retainers`. */
   retainers?: Retainer[];
+  /** See `LeakEvent.stillRunning`. Such a component is listed even if `live` is 0. */
+  stillRunning?: Retainer[];
 };
 
 /** `window.__heapTracker`. */
@@ -125,9 +121,8 @@ export type TrackerApi = {
   forceGc(): void;
   configure(options: Partial<HeapTrackerOptions>): void;
   getOptions(): HeapTrackerOptions;
+  /** Be told about leaks, and about what still runs after its component was freed. */
   subscribe(listener: LeakListener): () => void;
-  /** Be told about registrations still running after their component was freed. Development only. */
-  subscribeOrphans(listener: OrphanListener): () => void;
   /** Every active registration and who made it. Development only; `[]` elsewhere. */
   registrations(): RegistrationRow[];
   /** @internal Called by code the Babel plugin injects; see config.ts. */

@@ -26,5 +26,3 @@ bench/results/
 bench/package-lock.json
 # Written by playwright/options-reload.spec.ts while it runs.
 e2e/fixture/vite.options-reload.config.mjs
-# Demo app (demo/): installs the detector from this folder.
-demo/package-lock.json

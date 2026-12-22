@@ -151,6 +151,62 @@ if (process.env.BUILD) {
       });
     }
 
+    test("a listener that subscribes after the fact is told what still runs", async ({ page }) => {
+      await open(page);
+      await visit(page, "OrphanHelper", 3);
+      const events = await page.evaluate(async () => {
+        const late: Array<{ type: string; component: string }> = [];
+        window.__heapTracker!.subscribe((e) => late.push(e));
+        await window.__attribution!.settle(2);
+        return late.map((e) => `${e.type} ${e.component}`);
+      });
+      expect(events, COMBO).toEqual(["still-running OrphanHelper"]);
+    });
+
+    // What is reported can be found in a heap snapshot under the reported name,
+    // also when nothing of the component is left.
+    test("a heap snapshot lists what is still active by its owner's name", async ({ page }) => {
+      await open(page);
+      await visit(page, "OrphanHelper", 3);
+      await visit(page, "LeakListener", 2);
+      await visit(page, "LeakAwait");
+      await visit(page, "CleansUp", 3);
+
+      const cdp = await page.context().newCDPSession(page);
+      const chunks: string[] = [];
+      cdp.on("HeapProfiler.addHeapSnapshotChunk", ({ chunk }) => chunks.push(chunk));
+      await cdp.send("HeapProfiler.takeHeapSnapshot", { reportProgress: false });
+      const { snapshot, nodes, edges, strings } = JSON.parse(chunks.join(""));
+      const { node_fields: nf, node_types, edge_fields: ef } = snapshot.meta;
+      const nameOf = (node: number) => strings[nodes[node + nf.indexOf("name")]];
+      const isObject = (node: number) => node_types[0][nodes[node + nf.indexOf("type")]] === "object";
+
+      const registrations = new Set<number>();
+      const heldBy = new Set<string>();
+      for (let node = 0, edge = 0; node < nodes.length; node += nf.length) {
+        const end = edge + nodes[node + nf.indexOf("edge_count")] * ef.length;
+        for (; edge < end; edge += ef.length) {
+          const to = edges[edge + ef.indexOf("to_node")];
+          if (!isObject(to) || !/^(Orphan|Leak|Cleans)\w+\$(?!Heap)/.test(nameOf(to))) continue;
+          registrations.add(to);
+          // V8's own storage for a function's properties isn't a holder.
+          if (!nameOf(node).startsWith("system /")) heldBy.add(nameOf(node));
+        }
+      }
+      const found: Record<string, number> = {};
+      registrations.forEach((r) => {
+        found[nameOf(r)] = (found[nameOf(r)] ?? 0) + 1;
+      });
+      expect(found, COMBO).toEqual({
+        OrphanHelper$setInterval: 3,
+        LeakListener$addEventListener: 2,
+        LeakAwait$await: 1,
+      });
+      // (CleansUp used an observer that others share, and that lives on.)
+      // Held by the wrapper the browser holds, not by the detector's bookkeeping.
+      expect([...heldBy], COMBO).toEqual(["heapTrackerCallback"]);
+    });
+
     for (const scenario of ["CleansUp", "CleansUpResizeObserver", "OwnElementOnly"]) {
       for (const query of ["", "?strict"]) {
         test(`${scenario}${query}: nothing reported, nothing left in the ledger`, async ({ page }) => {

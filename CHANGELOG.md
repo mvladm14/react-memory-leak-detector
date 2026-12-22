@@ -18,8 +18,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `await`.
 - **"Still running after unmount".** A timer, listener or observer whose callback
   uses nothing of its component doesn't keep it in memory, so it was never
-  reported, however many piled up. It now gets a warning and an event of its own
-  (`subscribeOrphans()`); leak events are unchanged.
+  reported, however many piled up. It now gets a warning, a `stillRunning` row in
+  `report()`, and an event to `subscribe()`. Events have a `type`, `"leak"` or
+  `"still-running"`. A listener hears of the latter once per finding, also if it
+  subscribes after the fact.
+- **Heap snapshots list what is still active**, by owner: `UserCard$setInterval` next
+  to `UserCard$Heap`, each with its callback and a link to the source.
 - **Components that render nothing** (`return null`), or only their children, are
   tracked. A component used to be recognized by its JSX alone, in files that
   import react. Now calling a hook is proof enough, also without the import, which
@@ -44,8 +48,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Internal
 
-- New `demo/`: leaky components and hooks next to their fixed versions, to check
-  what is reported against a heap snapshot.
+- The e2e harness has a port of its own (5273) and never reuses a server that is
+  already there. On Vite's default port, it silently tested whatever Vite app was
+  running.
 - `src/extension.ts` is the only place the core runtime knows of attribution. The
   rest is in `src/attribution.ts`, `owner.ts`, `ledger.ts` and `patches.ts`, and
   `lib/owner-source.js` for the injected code, which explains why it looks the way

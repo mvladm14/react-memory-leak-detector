@@ -18,7 +18,6 @@ import withHeapMarkers from "../next";
 import type {
   HeapTrackerOptions,
   LeakEvent,
-  OrphanEvent,
   RegistrationRow,
   Retainer,
 } from "../dist/runtime";
@@ -93,10 +92,12 @@ window.__heapTracker?.subscribe((event) => {
   const first: Retainer | undefined = event.retainers?.[0];
   void `${first?.kind} ${first?.detail ?? ""} ${first?.owner} ${first?.count}`;
 });
-const unsubscribeOrphans = window.__heapTracker?.subscribeOrphans((event: OrphanEvent) => {
-  void `${event.component} ${event.owner} ${event.kind} ${event.count} ${event.leakAgeMs}`;
+window.__heapTracker?.subscribe((event: LeakEvent) => {
+  if (event.type === "still-running") {
+    event.stillRunning?.forEach((r: Retainer) => void `${r.owner} ${r.kind} ${r.count}`);
+  }
 });
-void unsubscribeOrphans;
+void window.__heapTracker?.report().map((row) => row.stillRunning?.length);
 const ledger: RegistrationRow[] | undefined = window.__heapTracker?.registrations();
 void ledger?.map((r) => r.ownerState === "freed");
 

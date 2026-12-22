@@ -16,7 +16,7 @@ const COMBO = `plugin-react ${process.env.PLUGIN_REACT || "v6"} / engine ${
 
 const FIXTURE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../fixture");
 const CONFIG = path.join(FIXTURE, "vite.options-reload.config.mjs");
-const PORT = (Number(process.env.PORT) || 5173) + 1;
+const PORT = (Number(process.env.PORT) || 5273) + 1;
 
 /** The fixture's config, with `warnCooldownMs` (or no runtime option) for the plugin. */
 function writeConfig(warnCooldownMs: number | null): void {

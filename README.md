@@ -149,12 +149,12 @@ Prefer to handle leaks yourself — a debug overlay, your logger, Sentry? Subscr
 
 ```ts
 const unsubscribe = window.__heapTracker?.subscribe((event) => {
-  // { component, stale, live, leakAgeMs, at, retainers }
+  // { type, component, stale, live, leakAgeMs, at, retainers }
   Sentry.captureMessage(`heap-leak:${event.component}`, { extra: event });
 });
 ```
 
-Events fire only for stale components and are debounced per component. Like the
+Events of type `"leak"` fire only for stale components and are debounced per component. Like the
 warnings, they wait for a garbage collection, so components that are merely
 waiting to be collected don't reach your logger. The global
 is typed as optional: it doesn't exist in production builds that didn't opt in,
@@ -235,21 +235,28 @@ useEffect(() => { startPolling(id) }, [id]); // no cleanup
 ```
 
 The callback uses nothing of the component, so the component is freed and isn't
-a leak. But every visit adds a poller that never stops. These get a warning, and
-an event, of their own:
+a leak. But every visit adds a poller that never stops. These get a warning
+of their own:
 
 ```
-[heap-leak] Still running after unmount: setInterval ×3 (UserCard) — the component unmounted >10s ago and was freed, but nothing stopped this
+[heap-leak] Still running after unmount: UserCard — setInterval ×3 (UserCard). The component unmounted >10s ago and was freed, but nothing stopped this
 ```
+
+and an event of type `"still-running"`, to the same `subscribe()` listeners:
 
 ```ts
-window.__heapTracker?.subscribeOrphans((event) => {
-  // { component, owner, kind, detail, count, leakAgeMs, at }
+window.__heapTracker?.subscribe((event) => {
+  if (event.type === "still-running") {
+    event.component;    // "UserCard"
+    event.stillRunning; // [{ owner: "UserCard", kind: "setInterval", count: 3 }]
+  }
 });
 ```
 
-Sometimes that is on purpose (a token refresh that should run for good), so each
-is reported once, and again only when there are more of them.
+Sometimes that is on purpose (a token refresh that should run for good), so a
+listener is told of each once, and again only when there are more of them. One that
+subscribes later is told what was found before. In `report()`, such a component has
+a row with `stillRunning`, even if no instance of it is in memory.
 
 ### What the ledger can't see
 
@@ -269,10 +276,13 @@ are then reported without a cause.
 
 ### With a heap snapshot
 
-To try this on leaks you know, [demo/](demo/README.md) has eight of them, each next
-to its fix, and what to look for in the snapshot. (In development, a function
-named `heapTrackerCallback` sits between a component's callback and the browser's
-timer or listener: the detector's own wrapper.)
+In development, type a component's name into **Filter by class** to see both what is
+left of it and what it left behind: `UserCard$Heap`, one per instance in memory, and
+`UserCard$setInterval`, one per interval it started that is still active (likewise
+`$addEventListener`, `$await`, …). Expand one of these for its `callback`, with a link
+to the source. That works for timers that outlived their component, too, when there
+is no `UserCard$Heap` any more. (`heapTrackerCallback`, among the retainers, is the
+detector's own wrapper around the callback.)
 
 In Chrome DevTools → Memory, take a snapshot and filter for
 `ComponentName$Heap`:
@@ -473,16 +483,15 @@ both overriding the plugin's (see [Configuration](#configuration)).
 | Call | Purpose |
 | ---- | ------- |
 | `report()` | `console.table` of every component with live instances; also returns the array. |
-| `subscribe(fn)` | Listen for stale-leak events; returns an unsubscribe function. |
-| `subscribeOrphans(fn)` | Listen for what still runs after its component was freed (development). |
+| `subscribe(fn)` | Listen for leaks, and for what still runs after its component was freed; returns an unsubscribe function. |
 | `registrations()` | Every active timer, listener, promise and observer, and who registered it (development). |
 | `configure(opts)` | Update runtime options (e.g. `{ logging: false }`). Overrides every other source. |
 | `getOptions()` | The runtime options in effect. |
 | `sweep()` | Force an immediate sweep (otherwise every `sweepIntervalMs`). |
 | `forceGc()` | `window.gc?.()` + re-sweep, to get a verdict without waiting for the browser to collect. Needs Chrome started with `--js-flags="--expose-gc"`. |
 
-Leak event shape: `{ component, stale, live, leakAgeMs, at }`, plus `retainers` in
-development. `component` matches
+Leak event shape: `{ type, component, stale, live, leakAgeMs, at }`, plus `retainers`
+(type `"leak"`) or `stillRunning` (type `"still-running"`) in development. `component` matches
 the `ComponentName$Heap` marker in heap snapshots.
 
 ### Engines (Vite plugin and Next.js wrapper)

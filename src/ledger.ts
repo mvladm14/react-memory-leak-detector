@@ -13,7 +13,6 @@
 import { _config } from "./config.js";
 import type {
   LiveEntry,
-  OrphanRow,
   RegistrationKind,
   RegistrationRow,
   Retainer,
@@ -91,7 +90,7 @@ function chain(owner: LiveEntry): LiveEntry[] {
   return out;
 }
 
-const pathOf = (owner: LiveEntry): string =>
+export const pathOf = (owner: LiveEntry): string =>
   chain(owner)
     .map((e) => e.componentName)
     .join(" › ");
@@ -148,15 +147,17 @@ function isOrphan(r: Registration, now: number): boolean {
   return true;
 }
 
-export function orphans(now: number): OrphanRow[] {
+export function orphans(now: number): Map<string, Retainer[]> {
   // `isActive` first, for every entry: each sweep comes through here, and this
   // is what drops the entries whose target is gone. A component that stays
   // mounted would otherwise collect them for as long as it lives.
   const found = [...ledger].filter((r) => isActive(r) && isOrphan(r, now));
-  return group(found).map((row) => ({
-    component: row.owner.split(" › ")[0],
-    ...row,
-  }));
+  const byComponent = new Map<string, Retainer[]>();
+  group(found).forEach((row) => {
+    const component = row.owner.split(" › ")[0];
+    byComponent.set(component, [...(byComponent.get(component) ?? []), row]);
+  });
+  return byComponent;
 }
 
 export function registrations(): RegistrationRow[] {

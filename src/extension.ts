@@ -7,7 +7,6 @@
 
 import type {
   LiveEntry,
-  OrphanRow,
   RegistrationRow,
   Retainer,
   TrackerApi,
@@ -20,8 +19,8 @@ export type Extension = {
   parentFor(componentName: string): LiveEntry | null;
   /** Registrations still active that were made by any of `entries`. */
   retainersOf(entries: LiveEntry[]): Retainer[];
-  /** Registrations still active although their component was freed. */
-  orphans(now: number): OrphanRow[];
+  /** Registrations still active although their component was freed, by component. */
+  orphans(now: number): Map<string, Retainer[]>;
   registrations(): RegistrationRow[];
 };
 

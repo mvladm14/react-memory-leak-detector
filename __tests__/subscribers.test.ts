@@ -2,6 +2,7 @@ import { loadRuntime, type RuntimeModules } from "./helpers";
 import type { LeakEvent } from "../src/types";
 
 const sampleEvent: LeakEvent = {
+  type: "leak",
   component: "Card",
   stale: 2,
   live: 3,

@@ -14,10 +14,13 @@ type Retainer = { owner: string; kind: string; detail?: string; count: number };
 type Leak = { component: string; stale: number; retainers?: Retainer[] };
 
 const leaks: Leak[] = [];
+/** What "still-running" events listed, one entry each. */
 const orphans: Retainer[] = [];
 const tracker = window.__heapTracker;
-tracker?.subscribe((event) => leaks.push(event));
-tracker?.subscribeOrphans((event) => orphans.push(event));
+tracker?.subscribe((event) => {
+  if (event.type === "leak") leaks.push(event);
+  else orphans.push(...event.stillRunning!);
+});
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 let show: (name: Name | null) => void;

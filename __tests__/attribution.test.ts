@@ -1,7 +1,7 @@
 // The ledger and its reports (src/ledger.ts, src/sweep.ts), with simulated
 // garbage collections. attribution.gc.ts does it with real ones.
 
-import type { OrphanEvent, LeakEvent } from "../src/types";
+import type { LeakEvent, Retainer } from "../src/types";
 
 type Mods = {
   store: typeof import("../src/store");
@@ -33,7 +33,9 @@ const PROTOTYPES = [
 
 let mods: Mods;
 let leaks: LeakEvent[];
-let orphans: OrphanEvent[];
+/** "still-running" events, and what they listed. */
+let running: LeakEvent[];
+let orphans: Retainer[];
 const collected = { deref: () => undefined } as unknown as WeakRef<object>;
 
 /** A fresh runtime on unpatched globals. */
@@ -55,9 +57,15 @@ function load(entry = "../src/heap-markers-runtime-development"): void {
   });
   for (let i = 0; i < 3; i++) mods.witness.noteGc();
   leaks = [];
+  running = [];
   orphans = [];
-  w.__heapTracker.subscribe((e: LeakEvent) => leaks.push(e));
-  w.__heapTracker.subscribeOrphans((e: OrphanEvent) => orphans.push(e));
+  w.__heapTracker.subscribe((e: LeakEvent) => {
+    if (e.type === "leak") leaks.push(e);
+    else {
+      running.push(e);
+      orphans.push(...e.stillRunning!);
+    }
+  });
 }
 
 beforeEach(() => {
@@ -105,6 +113,7 @@ function collect(...freed: object[]): void {
   });
   mods.witness.noteGc();
   leaks.length = 0;
+  running.length = 0;
   orphans.length = 0;
   tracker().sweep();
 }
@@ -189,22 +198,97 @@ describe("what a leak event blames", () => {
 });
 
 describe("still running after unmount", () => {
-  it("is a separate event, never a leak event", () => {
+  it("reaches subscribe(), as an event of its own type", () => {
     const card = mount("Card");
     const hook = mount("usePolling", card);
     own(hook, () => setInterval(noop, 1e6));
     [hook, card].forEach(unmount);
     collect(hook, card);
     expect(leaks).toEqual([]);
-    expect(orphans).toEqual([
+    expect(running).toEqual([
       {
+        type: "still-running",
         component: "Card",
-        owner: "Card › usePolling",
-        kind: "setInterval",
-        count: 1,
+        stale: 0,
+        live: 0,
         leakAgeMs: 0,
         at: expect.any(Number),
+        stillRunning: [{ owner: "Card › usePolling", kind: "setInterval", count: 1 }],
       },
+    ]);
+  });
+
+  it("is one event per component, and counts its instances still in memory", () => {
+    const gone = mount("Card");
+    mount("Card"); // stays mounted
+    own(gone, () => {
+      setInterval(noop, 1e6);
+      document.addEventListener("keydown", noop);
+    });
+    unmount(gone);
+    collect(gone);
+    expect(running).toHaveLength(1);
+    expect(running[0]).toMatchObject({ component: "Card", live: 1, stale: 0 });
+    expect(running[0].stillRunning!.map((r) => r.kind).sort()).toEqual([
+      "addEventListener",
+      "setInterval",
+    ]);
+  });
+
+  // E.g. window.__heapTracker.subscribe(console.log) in the DevTools console,
+  // once the console warning is there.
+  it("is told to a listener that subscribes after it was found, once", () => {
+    const card = mount("Card");
+    own(card, () => setInterval(noop, 1e6));
+    unmount(card);
+    collect(card);
+    expect(running).toHaveLength(1);
+
+    const late: LeakEvent[] = [];
+    const listener = (e: LeakEvent) => late.push(e);
+    const unsubscribe = tracker().subscribe(listener);
+    tracker().sweep();
+    tracker().sweep();
+    expect(late.map((e) => [e.type, e.component])).toEqual([["still-running", "Card"]]);
+    expect(running).toHaveLength(1); // the first listener isn't told again
+
+    unsubscribe();
+    tracker().subscribe(listener); // a new subscription starts over
+    tracker().sweep();
+    expect(late).toHaveLength(2);
+  });
+
+  it("is in report(), although no instance is in memory", () => {
+    const table = jest.spyOn(console, "table").mockImplementation(noop);
+    const card = mount("Card");
+    own(card, () => setInterval(noop, 1e6));
+    unmount(card);
+    collect(card);
+    const [row, ...rest] = tracker().report();
+    expect(rest).toEqual([]);
+    expect(row).toMatchObject({
+      component: "Card",
+      live: 0,
+      stale: 0,
+      awaitingGc: 0,
+      retainers: [],
+      stillRunning: [{ owner: "Card", kind: "setInterval", count: 1 }],
+    });
+    tracker().configure({ logging: true });
+    tracker().report();
+    expect(table.mock.calls[0][0][0].stillRunning).toBe("setInterval (Card)");
+  });
+
+  it("warns once in the console, naming the component and what runs", () => {
+    const warn = jest.spyOn(console, "warn").mockImplementation(noop);
+    tracker().configure({ logging: true });
+    const card = mount("Card");
+    own(card, () => setInterval(noop, 1e6));
+    unmount(card);
+    collect(card);
+    tracker().sweep();
+    expect(warn.mock.calls.flat()).toEqual([
+      expect.stringMatching(/Still running after unmount: Card — setInterval \(Card\)\./),
     ]);
   });
 
@@ -277,10 +361,10 @@ describe("still running after unmount", () => {
     tracker().configure({ logging: true });
     jest.spyOn(console, "warn").mockImplementation(noop);
     const seen: unknown[] = [];
-    tracker().subscribeOrphans(() => {
+    tracker().subscribe(() => {
       throw new Error("expected");
     });
-    const unsubscribe = tracker().subscribeOrphans((e: unknown) => seen.push(e));
+    const unsubscribe = tracker().subscribe((e: unknown) => seen.push(e));
     const card = mount("Card");
     own(card, () => setInterval(noop, 1e6));
     unmount(card);
@@ -363,7 +447,14 @@ describe("outside development", () => {
     const card = mount("Card");
     unmount(card);
     collect();
-    expect(Object.keys(leaks[0]).sort()).toEqual(["at", "component", "leakAgeMs", "live", "stale"]);
+    expect(Object.keys(leaks[0]).sort()).toEqual([
+      "at",
+      "component",
+      "leakAgeMs",
+      "live",
+      "stale",
+      "type",
+    ]);
     expect(tracker().report()[0]).not.toHaveProperty("retainers");
   });
 
