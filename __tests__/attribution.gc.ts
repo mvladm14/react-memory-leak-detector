@@ -32,6 +32,7 @@ const LEAKS: Array<[string, Array<[string, string?]>]> = [
   ["ListenerLeakComponent", [["addEventListener", '"ping" on EventTarget']]],
   ["RafLeakComponent", [["requestAnimationFrame"]]],
   ["PromiseLeakComponent", [["promise"]]],
+  ["NullLeakComponent", [["addEventListener", '"keydown" on EventTarget']]],
   // Held by an array of the app's own: nothing to blame, and nothing is.
   ["ClosureLeakComponent", []],
 ];
@@ -42,6 +43,7 @@ const COLLECTED = [
   "ListenerFixedComponent",
   "RafFixedComponent",
   "PromiseFixedComponent",
+  "NullFixedComponent",
 ];
 
 // Each engine, each side of the React Compiler, once. What the engines emit is

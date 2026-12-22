@@ -83,6 +83,11 @@ if (process.env.BUILD) {
         "LeakInLibrary",
         ['LeakInLibrary: addEventListener "open" on EventTarget ×1', "LeakInLibrary: setInterval ×1"],
       ],
+      [
+        "LeakRendersNothing",
+        "LeakRendersNothing",
+        ['LeakRendersNothing: addEventListener "keydown" on document ×1'],
+      ],
       ["LeakObserver", "LeakObserver", ["LeakObserver: ResizeObserver on <body> ×1"]],
     ];
     for (const [scenario, component, expected] of LEAKS) {

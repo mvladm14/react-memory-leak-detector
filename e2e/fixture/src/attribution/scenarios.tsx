@@ -116,6 +116,15 @@ export function LeakFromClick() {
   );
 }
 
+/** Renders nothing: a component because it calls hooks, not for any JSX. */
+export function LeakRendersNothing() {
+  const [, setKey] = useState("");
+  useEffect(() => {
+    document.addEventListener("keydown", (e) => setKey(e.key));
+  }, []);
+  return null;
+}
+
 export function LeakObserver() {
   const [size, setSize] = useState(0);
   useEffect(() => {
@@ -130,21 +139,21 @@ export function OrphanModuleFunction() {
   useEffect(() => {
     setInterval(pollModuleFunction, 20);
   }, []);
-  return <p />;
+  return null;
 }
 
 export function OrphanHelper({ id = 1 }: { id?: number }) {
   useEffect(() => {
     startPolling(id);
   }, [id]);
-  return <p />;
+  return null;
 }
 
 export function OrphanTimeoutChain() {
   useEffect(() => {
     pollAgain();
   }, []);
-  return <p />;
+  return null;
 }
 
 export function OrphanListener() {
@@ -152,7 +161,7 @@ export function OrphanListener() {
     // Bound, or the browser would see the same listener on every mount.
     window.addEventListener("resize", onResize.bind(null));
   }, []);
-  return <p />;
+  return null;
 }
 
 // ── Nothing to report ───────────────────────────────────────────────────────

@@ -14,8 +14,3 @@ real traffic runs into are still reported without a cause. What it takes:
 - **Minifiers.** Check that the injected code survives them (`production.gc.ts`).
 - **Sampling.** The runtime has to load before the first screen to see it, and
   today's sampling recipe loads it later.
-
-## Also open
-
-- Components that render no JSX (`return null`) aren't instrumented, so neither
-  their leaks nor their registrations are seen.

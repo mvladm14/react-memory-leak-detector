@@ -280,7 +280,7 @@ describe("the injected code says who is running", () => {
         element: <i />, // JSX: what makes it a component
       };
     }
-    export function Plain() { return useInner(); } // no JSX: not instrumented
+    export function Plain() { return useInner(); }
   `;
 
   test.each(ENGINES)("%s engine", async (engine) => {
@@ -298,7 +298,10 @@ describe("the injected code says who is running", () => {
       wait,
       reject: () => Promise.reject(new Error("expected")),
     };
-    const { Card, Plain } = evaluate(await instrument(engine, SOURCE), { app });
+    const { Card, Plain } = evaluate(
+      await instrument(engine, SOURCE, { excludeNames: [/^Plain$/] }),
+      { app },
+    );
     const card = Card({});
 
     card.sync();

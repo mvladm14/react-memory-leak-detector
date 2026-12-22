@@ -20,6 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   uses nothing of its component doesn't keep it in memory, so it was never
   reported, however many piled up. It now gets a warning and an event of its own
   (`subscribeOrphans()`); leak events are unchanged.
+- **Components that render nothing** (`return null`), or only their children, are
+  tracked. A component used to be recognized by its JSX alone, in files that
+  import react. Now calling a hook is proof enough, also without the import, which
+  the automatic JSX runtime doesn't need. This goes for production builds with
+  `production: true` too, so they may track more components than before.
 - `window.__heapTracker.registrations()` lists the ledger.
 - `attribution: false` turns it all off, in the plugin.
 

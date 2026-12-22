@@ -253,8 +253,7 @@ is reported once, and again only when there are more of them.
 
 ### What the ledger can't see
 
-- **Components that render no JSX** (`return null`) aren't instrumented at all,
-  nor are class components.
+- **Class components** aren't instrumented at all.
 - **`await` inside `node_modules`.** What a library registers after its first
   `await` has no owner. In your own components and hooks, `await` is followed.
 - **Other ways to subscribe**: `socket.onmessage = …`, a store's `subscribe`.

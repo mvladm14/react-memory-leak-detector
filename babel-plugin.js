@@ -45,8 +45,10 @@
  * - Custom hooks (any file):        function useMyHook() { ... }
  * - Custom hooks (arrow):           const useMyHook = () => { ... }
  *
- * Components: only .tsx/.jsx files, PascalCase names, must contain JSX.
- * Hooks: any .ts/.tsx/.js/.jsx file, use* prefix, no JSX required.
+ * Components: PascalCase names, and proof: JSX in a .tsx/.jsx file, or a hook
+ * call in the component's own code (it may render nothing). The exact rule is
+ * `isComponentFunction` in lib/predicates.js.
+ * Hooks: use* prefix, in any .ts/.tsx/.js/.jsx file that imports react.
  *
  * Strategy:
  * Instead of using a nested bodyPath.traverse() (which can silently fail in
@@ -98,12 +100,14 @@
  *                              `window.__heapTrackerOptions` and `configure()`
  *                              override them.
  *
- * Components additionally require a .jsx/.tsx extension and a JSX element in
- * the body — that's structural, not a config option.
+ * Components additionally require JSX or a hook call in the body — that's
+ * structural, not a config option.
  */
 const {
   isPascalCase,
   isCustomHook,
+  isHookCallee,
+  isComponentFunction,
   isExcludedName: isExcludedNameShared,
   isReactFile: isReactFileShared,
   isJSOrTSFile: isJSOrTSFileShared,
@@ -200,6 +204,38 @@ module.exports = function babelPluginHeapMarkers(api, options = {}) {
     });
     return found;
   }
+
+  /** True if the function calls a hook itself, not in a function inside it. */
+  function callsHook(fnPath, namesFromReact) {
+    const isHookCall = (node) =>
+      t.isCallExpression(node) && isHookCallee(node.callee, namesFromReact);
+    const body = fnPath.get("body");
+    // `traverse` visits what is inside a node, not the node: `() => useThing()`.
+    if (isHookCall(body.node)) return true;
+    if (body.isFunction()) return false;
+    let found = false;
+    body.traverse({
+      Function(path) {
+        path.skip();
+      },
+      CallExpression(path) {
+        if (!isHookCall(path.node)) return;
+        found = true;
+        path.stop();
+      },
+    });
+    return found;
+  }
+
+  /** Whether a function with a component's name is one (lib/predicates.js). */
+  const isComponent = (fnPath, state) =>
+    isJSOrTSFile(state.filename) &&
+    isComponentFunction({
+      reactFile: isReactFile(state.filename),
+      importsReact: state.fileImportsReact,
+      containsJSX: () => containsJSX(fnPath),
+      callsHook: () => callsHook(fnPath, state.namesFromReact),
+    });
 
   /**
    * Resolves the inner function path from a variable initializer.
@@ -504,6 +540,7 @@ module.exports = function babelPluginHeapMarkers(api, options = {}) {
       if (
         t.isIdentifier(callee) &&
         isCustomHook(callee.name) &&
+        // Hooks React ships aren't instrumented: nothing needs their caller.
         !state.namesFromReact.has(callee.name)
       ) {
         callPath.replaceWith(
@@ -688,7 +725,6 @@ module.exports = function babelPluginHeapMarkers(api, options = {}) {
           );
           state.needsHeapUseEffectImport = false;
           state.needsHeapUseRefImport = false;
-          // Hooks React ships aren't instrumented: nothing needs their caller.
           state.namesFromReact = new Set(
             programPath.node.body
               .filter((n) => t.isImportDeclaration(n) && n.source.value === "react")
@@ -793,32 +829,19 @@ module.exports = function babelPluginHeapMarkers(api, options = {}) {
         if (instrumentedFunctions.has(fnPath.node)) return;
 
         // ─── Phase 1: is this declaration itself a component or hook? ───
-        // The injected marker uses useRef + useEffect, so files that don't
-        // import React can't be instrumented. Also filters out `use*`-named
-        // utilities in non-React files that aren't actually hooks.
-        if (state.fileImportsReact) {
-          const name = fnPath.node.id?.name;
-          if (name && !isExcludedName(name)) {
-            // Custom hooks: any .ts/.tsx/.js/.jsx file, use* prefix
-            if (
-              trackHooks &&
-              isCustomHook(name) &&
-              isJSOrTSFile(state.filename)
-            ) {
-              instrumentedFunctions.add(fnPath.node);
-              injectMarkerVariable(fnPath.get("body"), name, state);
-              return;
-            }
-            // Components: .tsx/.jsx only, PascalCase, must contain JSX
-            if (
-              isReactFile(state.filename) &&
-              isPascalCase(name) &&
-              containsJSX(fnPath)
-            ) {
-              instrumentedFunctions.add(fnPath.node);
-              injectMarkerVariable(fnPath.get("body"), name, state);
-              return;
-            }
+        const name = fnPath.node.id?.name;
+        if (name && !isExcludedName(name)) {
+          // Custom hooks: any .ts/.tsx/.js/.jsx file, use* prefix. Files that
+          // don't import React may have `use*` utilities that aren't hooks.
+          const isHook =
+            trackHooks &&
+            state.fileImportsReact &&
+            isCustomHook(name) &&
+            isJSOrTSFile(state.filename);
+          if (isHook || (isPascalCase(name) && isComponent(fnPath, state))) {
+            instrumentedFunctions.add(fnPath.node);
+            injectMarkerVariable(fnPath.get("body"), name, state);
+            return;
           }
         }
 
@@ -840,18 +863,14 @@ module.exports = function babelPluginHeapMarkers(api, options = {}) {
       // Handle: const useMyHook = () => { ... }
       VariableDeclarator(varPath, state) {
         if (state.skipFile) return;
-        if (!state.fileImportsReact) return;
         const name = varPath.node.id?.name;
         if (!name) return;
         if (isExcludedName(name)) return;
 
         const isHook = isCustomHook(name) && trackHooks;
-        const isComponent = isPascalCase(name);
-        if (!isHook && !isComponent) return;
-
-        // Hooks can be in any JS/TS file; components only in JSX/TSX
+        if (!isHook && !isPascalCase(name)) return;
+        if (isHook && !state.fileImportsReact) return;
         if (isHook && !isJSOrTSFile(state.filename)) return;
-        if (!isHook && !isReactFile(state.filename)) return;
 
         const init = varPath.get("init");
         // For hooks, the init can be a direct arrow/function (no memo/forwardRef wrapper)
@@ -866,8 +885,8 @@ module.exports = function babelPluginHeapMarkers(api, options = {}) {
         }
         if (!fnPath) return;
 
-        // Only components need JSX check; hooks don't
-        if (!isHook && !containsJSX(fnPath)) return;
+        // A hook is one by its name; a component needs more than that.
+        if (!isHook && !isComponent(fnPath, state)) return;
 
         // Phase 1 can be re-run on the same node when another plugin replaces
         // an ancestor in the same pass; never inject the marker twice.

@@ -43,6 +43,7 @@ const LEAKY = [
   "ListenerLeakComponent",
   "RafLeakComponent",
   "PromiseLeakComponent",
+  "NullLeakComponent",
   "ClosureLeakComponent",
 ];
 const COLLECTED = [
@@ -52,6 +53,7 @@ const COLLECTED = [
   "ListenerFixedComponent",
   "RafFixedComponent",
   "PromiseFixedComponent",
+  "NullFixedComponent",
 ];
 
 // The instrumentation pass the Vite plugin and Next.js wrapper run by default.
