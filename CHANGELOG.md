@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-22
+
 ### Added
 
 - **Leaks name their likely cause**, in development, and in production if you opt in. The runtime keeps a ledger
@@ -575,7 +577,8 @@ leakAgeMs, at }` only for stale leaks (instances unmounted ≥ `leakAgeMs` ago
   `subscribers`, `sweep`) with `runtime.ts` as the entry that wires the API
   and starts the sweep loop. No change to the public surface.
 
-[Unreleased]: https://github.com/mvladm14/react-memory-leak-detector/compare/v1.5.0...HEAD
+[Unreleased]: https://github.com/mvladm14/react-memory-leak-detector/compare/v1.6.0...HEAD
+[1.6.0]: https://github.com/mvladm14/react-memory-leak-detector/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/mvladm14/react-memory-leak-detector/compare/v1.4.2...v1.5.0
 [1.4.2]: https://github.com/mvladm14/react-memory-leak-detector/compare/v1.4.1...v1.4.2
 [1.4.1]: https://github.com/mvladm14/react-memory-leak-detector/compare/v1.4.0...v1.4.1
