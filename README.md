@@ -5,7 +5,9 @@ Spot React memory leaks while you develop — no heap snapshot needed to find ou
 
 When a component unmounts but something still holds onto it (a stray timer,
 listener, subscription, or closure), you get a **console warning** and a
-**leak event** you can forward to your own logger or Sentry. Only components
+**leak event** you can forward to your own logger or Sentry. In development it
+also names the likely cause: the timer, listener, promise or observer that was
+never cleaned up, and which component or hook registered it. Only components
 still in memory after a garbage collection are reported. A component that
 was cleaned up correctly but not yet collected isn't (see
 [When leaks are reported](#when-leaks-are-reported)). Dev-only by default — it
@@ -24,7 +26,7 @@ works from `devDependencies`. If your build installs packages with
 
 ## Setup
 
-Two steps: add the build plugin, then import the runtime once in dev.
+Two steps: add the build plugin, then import the runtime on your app's first line.
 
 ### 1. Add the plugin
 
@@ -85,14 +87,15 @@ with Next, add the preset and, for the App Router,
 
 ### 2. Import the runtime
 
-Load it once at the top of your app entry, in dev only:
+Make it the **first line** of your app, so it is there before the first screen
+renders:
 
 ```js
 // Vite: your entry file, e.g. src/main.tsx
-if (import.meta.env.DEV) import("react-memory-leak-detector/runtime");
+import "react-memory-leak-detector/runtime";
 
-// Webpack: your entry file
-if (process.env.NODE_ENV === "development") import("react-memory-leak-detector/runtime");
+// Webpack / Babel: your entry file
+if (process.env.NODE_ENV === "development") require("react-memory-leak-detector/runtime");
 ```
 
 **Next.js** — the runtime must load in the browser. With Next 15.3+, put it in
@@ -100,29 +103,25 @@ if (process.env.NODE_ENV === "development") import("react-memory-leak-detector/r
 
 ```ts
 // instrumentation-client.ts
-if (process.env.NODE_ENV === "development") import("react-memory-leak-detector/runtime");
+import "react-memory-leak-detector/runtime";
 ```
 
-On older versions, use the same line in `pages/_app.tsx` (Pages Router) or at the
-top of a `"use client"` component rendered by your root layout (App Router).
+On older versions, make it the first line of `pages/_app.tsx` (Pages Router) or of
+a `"use client"` component rendered by your root layout (App Router).
 Don't put it in `app/layout.tsx` itself: that's a Server Component, so the
 import never reaches the browser.
 
 That's it. Type declarations are bundled, so TypeScript needs no extra setup.
 
-The dynamic `import()` resolves after React's first render, so the app shell and
-whatever else is in the initial tree render before the tracker exists. That's
-fine: the runtime adopts any component it first sees at mount or unmount, so
-those components are tracked and their leaks reported like any other. To call
-the tracker API from your entry file (e.g. `subscribe`), wait for the import:
+The Vite plugin and the Next.js wrapper replace the runtime with an empty module
+in production builds (unless you [opt in](#production)), so the plain `import`
+ships nothing. It does have to resolve, though: if your production build
+installs packages with `--omit=dev`, make this one a regular dependency.
 
-```js
-if (import.meta.env.DEV) {
-  import("react-memory-leak-detector/runtime").then(() => {
-    window.__heapTracker?.subscribe((event) => console.log("leak", event));
-  });
-}
-```
+Already loading it with `if (import.meta.env.DEV) import("…/runtime")`? That
+still works, and leaks are still reported. But it arrives after the first
+render, so what the first screen registers [can't be traced](#finding-the-cause)
+to a component.
 
 ## Getting leaks
 
@@ -131,7 +130,7 @@ unmounted for `leakAgeMs` (10 s by default) *and* a garbage collection has run
 since without freeing it:
 
 ```
-[heap-leak] Suspected leak: UserCard — 1 instance(s) unmounted >10s ago still retained after garbage collection (live 1 total)
+[heap-leak] Suspected leak: UserCard — 1 instance(s) unmounted >10s ago still retained after garbage collection (live 1 total). Still active: setInterval (UserCard › usePolling)
 ```
 
 Any time, run `window.__heapTracker.report()` for a live table of tracked
@@ -143,12 +142,14 @@ components:
 - **awaitingGc** — unmounted more than `leakAgeMs` ago, but no garbage
   collection has run since. They may just not have been collected yet, so
   they aren't reported (yet).
+- **retainers** — in development, what the stale instances registered and never
+  undid (see [Finding the cause](#finding-the-cause)).
 
 Prefer to handle leaks yourself — a debug overlay, your logger, Sentry? Subscribe:
 
 ```ts
 const unsubscribe = window.__heapTracker?.subscribe((event) => {
-  // { component, stale, live, leakAgeMs, at }
+  // { component, stale, live, leakAgeMs, at, retainers }
   Sentry.captureMessage(`heap-leak:${event.component}`, { extra: event });
 });
 ```
@@ -156,9 +157,9 @@ const unsubscribe = window.__heapTracker?.subscribe((event) => {
 Events fire only for stale components and are debounced per component. Like the
 warnings, they wait for a garbage collection, so components that are merely
 waiting to be collected don't reach your logger. The global
-is typed as optional (it only exists once the runtime import has resolved), so
-subscribe from the import's `.then()` or anywhere after it — not on the line
-right after a fire-and-forget `import()`.
+is typed as optional: it doesn't exist in production builds that didn't opt in,
+nor before the runtime has loaded if you load it with a dynamic `import()`
+(subscribe from its `.then()` in that case).
 `configure({ logging: false })` keeps the events but silences the console.
 
 ## When leaks are reported
@@ -201,8 +202,75 @@ Something may keep it on purpose (a cache), or React may (see
 
 ## Finding the cause
 
-A reported component tells you *what* leaked; a heap snapshot tells you
-*why*. In Chrome DevTools → Memory, take a snapshot and filter for
+### What is still active
+
+In development, the runtime keeps a ledger of every timer, animation frame,
+event listener, promise, `await` and observer, with the component or hook that
+registered it. A leak is reported with the entries its instances never undid:
+
+```
+Suspected leak: UserCard — … Still active: setInterval (UserCard › usePolling)
+```
+
+That is the likely cause, and usually the whole story: clear that interval when
+the component unmounts. In leak events and `report()` it is
+`retainers: [{ owner, kind, detail, count }]`, `detail` being what it is attached
+to (`"resize" on window`). An empty list means none of these hold the component:
+look for a store, a cache or a module-level variable, with a heap snapshot
+(below). `window.__heapTracker.registrations()` lists the whole ledger, mounted
+components included.
+
+Ownership follows the work. If an effect calls a library, which adds a listener,
+which starts a timer once connected, the timer is your component's.
+
+### Still running after unmount
+
+A timer can outlive its component without holding it in memory:
+
+```jsx
+function startPolling(id) {            // outside the component
+  setInterval(() => fetch(`/api/${id}`), 5000);
+}
+useEffect(() => { startPolling(id) }, [id]); // no cleanup
+```
+
+The callback uses nothing of the component, so the component is freed and isn't
+a leak. But every visit adds a poller that never stops. These get a warning, and
+an event, of their own:
+
+```
+[heap-leak] Still running after unmount: setInterval ×3 (UserCard) — the component unmounted >10s ago and was freed, but nothing stopped this
+```
+
+```ts
+window.__heapTracker?.subscribeOrphans((event) => {
+  // { component, owner, kind, detail, count, leakAgeMs, at }
+});
+```
+
+Sometimes that is on purpose (a token refresh that should run for good), so each
+is reported once, and again only when there are more of them.
+
+### What the ledger can't see
+
+- **Components that render no JSX** (`return null`) aren't instrumented at all,
+  nor are class components.
+- **`await` inside `node_modules`.** What a library registers after its first
+  `await` has no owner. In your own components and hooks, `await` is followed.
+- **Other ways to subscribe**: `socket.onmessage = …`, a store's `subscribe`.
+  They still show up as leaks, with an empty `retainers`.
+- **Library components mounted inside `flushSync`** by your event handler count
+  as the component the handler belongs to.
+
+To do this, the plugin makes every closure in a component run through a small
+helper in development, and the runtime patches the browser's registration
+functions (`setTimeout`, `addEventListener`, `Promise.prototype.then`, …). They
+keep behaving as before. `attribution: false` turns it off in the plugin; leaks
+are then reported without a cause.
+
+### With a heap snapshot
+
+In Chrome DevTools → Memory, take a snapshot and filter for
 `ComponentName$Heap`:
 
 ![Heap snapshot: LeakyTimeout$Heap instances retained, with the Retainers panel showing a DOMTimer holding them](docs/leaky-timeout-heapsnapshot.png)
@@ -254,6 +322,10 @@ if (import.meta.env.DEV || Math.random() < 0.1) { // dev, and 10% of production 
 }
 ```
 
+(With this, the runtime also loads after the first screen in development, so
+what the first screen registers has no owner there. To have both, keep the plain
+`import` and don't sample.)
+
 What changes in production:
 
 - **Names survive minification.** Events and warnings carry the names from
@@ -275,6 +347,8 @@ What changes in production:
   plus a sweep every `sweepIntervalMs` (2 s): about 2 ms per 10,000 tracked
   instances. Sampling limits the runtime's part, not the first. Run the
   benchmark on your own app's shape and hardware to judge.
+- **No cause yet.** Attribution is development only for now: leak events have
+  no `retainers`, and nothing is patched.
 - **Older browsers.** The runtime needs `WeakRef` and `FinalizationRegistry`
   (Chrome 84, Firefox 79, Safari 14.1). Where they're missing it installs
   nothing, `window.__heapTracker` stays undefined, and the app runs as usual.
@@ -372,6 +446,8 @@ heapMarkers({
   skipServerComponents: false,        // true = skip files without "use client" (RSC)
   production: false,                  // Vite / Next.js: true = also instrument
                                       //   production builds (see Production)
+  attribution: true,                  // false = report leaks without their cause
+                                      //   (development only; see Finding the cause)
 
   // ── runtime: how leaks are judged/reported (see Configuration) ──
   logging: true,                      // false = track silently, no console warnings
@@ -394,12 +470,15 @@ both overriding the plugin's (see [Configuration](#configuration)).
 | ---- | ------- |
 | `report()` | `console.table` of every component with live instances; also returns the array. |
 | `subscribe(fn)` | Listen for stale-leak events; returns an unsubscribe function. |
+| `subscribeOrphans(fn)` | Listen for what still runs after its component was freed (development). |
+| `registrations()` | Every active timer, listener, promise and observer, and who registered it (development). |
 | `configure(opts)` | Update runtime options (e.g. `{ logging: false }`). Overrides every other source. |
 | `getOptions()` | The runtime options in effect. |
 | `sweep()` | Force an immediate sweep (otherwise every `sweepIntervalMs`). |
 | `forceGc()` | `window.gc?.()` + re-sweep, to get a verdict without waiting for the browser to collect. Needs Chrome started with `--js-flags="--expose-gc"`. |
 
-Leak event shape: `{ component, stale, live, leakAgeMs, at }`. `component` matches
+Leak event shape: `{ component, stale, live, leakAgeMs, at }`, plus `retainers` in
+development. `component` matches
 the `ComponentName$Heap` marker in heap snapshots.
 
 ### Engines (Vite plugin and Next.js wrapper)

@@ -7,6 +7,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Leaks name their likely cause, in development.** The runtime keeps a ledger
+  of every timer, animation frame, idle callback, event listener, promise,
+  `await` and observer, and which component or hook registered it
+  (`UserCard › usePolling`). The console warning, leak events and `report()` list
+  the entries the stale instances never undid, as `retainers`. Ownership follows
+  the work: through libraries, callbacks and, in your own components and hooks,
+  `await`.
+- **"Still running after unmount".** A timer, listener or observer whose callback
+  uses nothing of its component doesn't keep it in memory, so it was never
+  reported, however many piled up. It now gets a warning and an event of its own
+  (`subscribeOrphans()`); leak events are unchanged.
+- `window.__heapTracker.registrations()` lists the ledger.
+- `attribution: false` turns it all off, in the plugin.
+
+### Changed
+
+- **The recommended setup is a plain `import "react-memory-leak-detector/runtime"`
+  on the app's first line**, so the runtime is there before the first screen
+  renders. The Vite plugin and the Next.js wrapper replace it with an empty module
+  in production builds without `production: true`. The previous setup, a dynamic
+  `import()` behind a development check, works as before.
+- `react-memory-leak-detector/runtime` resolves to a build with attribution under
+  the `development` export condition (Vite's dev server, webpack and Next.js in
+  development), and to the runtime as it was everywhere else. Production builds,
+  opted in or not, contain none of it.
+- The Vite plugin no longer sets `apply: "serve"` by default: it also runs in
+  builds, where all it does is empty the runtime. An explicit `apply` still wins.
+
+### Internal
+
+- `src/extension.ts` is the only place the core runtime knows of attribution. The
+  rest is in `src/attribution.ts`, `owner.ts`, `ledger.ts` and `patches.ts`, and
+  `lib/owner-source.js` for the injected code, which explains why it looks the way
+  it does: the React Compiler silently skips components over most alternatives.
+- New suites: the patched functions against the native ones
+  (`attribution-transparency`, and in Chromium in the e2e suite), instrumented
+  programs against the originals (`attribution-transform`), the ledger
+  (`attribution`), and the whole pipeline with real garbage collection
+  (`attribution.gc`). New e2e spec `attribution.spec.ts`.
+- The real-GC suites have a 60 s timeout, and two that assumed a verdict after a
+  fixed number of collections now wait for it. They failed about one full run in
+  eight.
+
 ## [1.5.0] - 2026-12-09
 
 ### Added
