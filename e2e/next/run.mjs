@@ -327,7 +327,10 @@ function markersIn(dir, { sub = "", injectedOnly = false } = {}) {
       const p = path.join(d, entry);
       const st = statSync(p);
       if (st.isDirectory()) {
-        if (entry !== "cache") walk(p);
+        // node_modules: links to installed packages, which Turbopack's server
+        // output loads from there (pages/_app.tsx imports the runtime). Not
+        // output; outside a browser the runtime does nothing.
+        if (entry !== "cache" && entry !== "node_modules") walk(p);
       } else if (/\.(js|mjs|cjs|html)$/.test(entry)) {
         const text = readFileSync(p, "utf8");
         const hit = injectedOnly

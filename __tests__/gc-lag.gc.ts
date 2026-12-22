@@ -37,6 +37,12 @@ async function forceCollect(cycles = 5): Promise<void> {
 
 const row = (name: string) => tracker().report().find((r) => r.component === name);
 
+/** Collect until the leak's verdict is in (see late-runtime.gc.ts). */
+async function collectUntilJudged(name: string): Promise<void> {
+  await forceCollect();
+  for (let i = 0; i < 12 && row(name)?.stale !== 1; i++) await forceCollect();
+}
+
 let events: LeakEvent[] = [];
 let unsubscribe: () => void = () => {};
 /** Sweep and return the components flagged since the last call. */
@@ -97,7 +103,7 @@ test("before any collection, nothing still in memory is reported; after one, onl
   expect(row("TimerLeakComponent")).toMatchObject({ live: 1, stale: 0, awaitingGc: 1 });
   expect(flagged()).toEqual([]);
 
-  await forceCollect();
+  await collectUntilJudged("TimerLeakComponent");
   expect(flagged()).toEqual(["TimerLeakComponent"]);
   expect(row("TimerFixedComponent")).toBeUndefined();
   expect(row("TimerLeakComponent")).toMatchObject({ live: 1, stale: 1, awaitingGc: 0 });
@@ -120,6 +126,6 @@ test("a collection that ran before the instance went stale does not count", asyn
   expect(flagged()).toEqual([]);
   expect(row("TimerLeakComponent")).toMatchObject({ stale: 0, awaitingGc: 1 });
 
-  await forceCollect();
+  await collectUntilJudged("TimerLeakComponent");
   expect(flagged()).toEqual(["TimerLeakComponent"]);
 });

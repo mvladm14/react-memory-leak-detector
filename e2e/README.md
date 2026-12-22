@@ -48,9 +48,17 @@ What it does, per run:
    waited for a collection, this was an expected failure: every conclusive
    run reported the fixed components.)
 
+9. **Attribution** (`playwright/attribution.spec.ts`, `/attribution.html`): one
+   component per way to leak (`fixture/src/attribution/scenarios.tsx`). Each leak
+   must name its cause and its owner, through nested hooks, libraries and `await`;
+   what outlives a freed component must be reported as still running, and must
+   really be; components that clean up must leave nothing in the ledger. It also
+   runs one script on the browser's native functions and on the patched ones and
+   compares the logs. In a build combo, it checks that none of this is shipped.
+
 ## The matrix
 
-Every combo runs all three specs:
+Every combo runs all the specs:
 
 | `PLUGIN_REACT` | `HEAP_ENGINE` | exercises |
 | -------------- | ------------- | --------- |

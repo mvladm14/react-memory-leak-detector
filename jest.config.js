@@ -52,6 +52,7 @@ module.exports = {
       // Sets window.__heapTrackerOptions before the runtime loads, so its
       // one-time "tracker installed" console.info is suppressed for the suite.
       setupFiles: [path.resolve(__dirname, "__tests__/gc-setup.ts")],
+      setupFilesAfterEnv: [path.resolve(__dirname, "__tests__/gc-timeout.ts")],
       transform: {
         "^.+\\.[jt]sx?$": [
           "babel-jest",

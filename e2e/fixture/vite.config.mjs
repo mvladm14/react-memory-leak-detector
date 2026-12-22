@@ -57,7 +57,7 @@ export default defineConfig({
   build: {
     // Every page the specs load; `vite build` alone builds only index.html.
     rolldownOptions: {
-      input: ["index.html", "late.html", "defaults.html"].map((page) =>
+      input: ["index.html", "late.html", "defaults.html", "attribution.html"].map((page) =>
         fileURLToPath(new URL(page, import.meta.url)),
       ),
     },
