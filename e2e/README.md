@@ -76,7 +76,9 @@ the same specs on the fixture built with the detector's `production: true`
 option by `vite build` (Vite 8: Rolldown, Oxc minifier) and served by
 `vite preview`, i.e. on minified code and React's production build:
 `v6:oxc:build`, `v5:babel:build`, `v6:oxc:react17:build`,
-`v6:oxc:react19:build` and `v5:oxc:react19-compiler:build`. That's 19 combos.
+`v6:oxc:react19:build` and `v5:oxc:react19-compiler:build`. Three more add
+attribution to such a build (`:build-attribution`). That's 22 combos, which CI
+splits over parallel jobs with `--shard`.
 `run.mjs` swaps React in the
 fixture between combos and restores React 18 at the end. React 17 has no
 `react-dom/client`, so the entries mount through `src/mount.tsx`
@@ -129,6 +131,7 @@ node e2e/run.mjs v6:oxc     # one combo
 node e2e/run.mjs v5:oxc:react17            # React 17 (legacy root)
 node e2e/run.mjs v5:oxc:react19-compiler   # React 19 + React Compiler
 node e2e/run.mjs v6:oxc:build              # production build
+node e2e/run.mjs --shard=2/8               # one of eight parts of the matrix, as in CI
 SKIP_INSTALL=1 node e2e/run.mjs v5:babel   # reuse an already-prepared install
 ```
 
@@ -201,6 +204,7 @@ Natively (needs Node ≥20.19 and `npx playwright install chromium`, or point
 node e2e/next/run.mjs                       # full matrix
 node e2e/next/run.mjs next14:webpack        # one combo
 node e2e/next/run.mjs next16:webpack:production   # a production build
+node e2e/next/run.mjs --shard=1/3           # one of three parts of the matrix, as in CI
 SKIP_INSTALL=1 node e2e/next/run.mjs next16:turbopack   # reuse the installs
 ```
 
@@ -219,6 +223,7 @@ e2e/
   playwright/         leak.spec.ts + gc-during-unmount.spec.ts (with --expose-gc), gc-lag.spec.ts (without)
   playwright.config.ts  two Chromium projects (with / without --expose-gc); boots the fixture dev server
   run.mjs             pack → install tarball → run the matrix
+  select-combos.mjs   which combos to run: by name, or one part of the matrix (--shard)
   next/
     fixture/          Next.js app (App + Pages Router) shared by every Next version
     playwright/       the Next.js spec

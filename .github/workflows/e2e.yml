@@ -25,10 +25,18 @@ permissions:
 
 jobs:
   e2e:
+    name: e2e (${{ matrix.shard }}/${{ strategy.job-total }})
     runs-on: ubuntu-latest
-    # Well above a normal run; stops a hung install/dev server from holding the
-    # runner for GitHub's 6-hour default. Tighten once real durations are known.
-    timeout-minutes: 30
+    # Well above a normal run (~5 min); stops a hung install/dev server from
+    # holding the runner for GitHub's 6-hour default.
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # The matrix split into parallel jobs (e2e/select-combos.mjs). Add or drop
+        # numbers at the end to change how many. Each job repeats ~100 s of setup,
+        # and GitHub runs 20 jobs at once on the free plan (test.yml has 7).
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -38,15 +46,16 @@ jobs:
 
       - name: Run the leak-detector matrix in Docker
         # Builds the harness image (Node 22 + Playwright Chromium), bind-mounts
-        # the repo, and runs all 14 combos. The image CMD does
-        # `npm ci && node e2e/run.mjs`.
-        run: docker compose -f e2e/docker-compose.yml run --build --rm -T e2e
+        # the repo, and runs this job's share of the combos.
+        run: >-
+          docker compose -f e2e/docker-compose.yml run --build --rm -T e2e
+          sh -c "npm ci && node e2e/run.mjs --shard=${{ matrix.shard }}/${{ strategy.job-total }}"
 
       - name: Upload Playwright report on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: playwright-report
+          name: playwright-report-${{ matrix.shard }}
           path: |
             e2e/playwright-report/
             e2e/test-results/
@@ -58,23 +67,30 @@ jobs:
     # 15.5 and 16 apps (webpack + Turbopack, App + Pages Router). Per combo:
     # leak detection in headless Chromium, no dev-server errors, and a clean
     # `next build`. See e2e/next/run.mjs.
+    name: e2e-next (${{ matrix.shard }}/${{ strategy.job-total }})
     runs-on: ubuntu-latest
-    # A full run took ~8.5 min outside CI (6 combos, fresh installs); CI adds
-    # the image build. Stops a hang well before GitHub's 6-hour default.
-    timeout-minutes: 30
+    # Well above a normal run (~4 min). Stops a hang well before GitHub's 6-hour
+    # default.
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
 
       - name: Run the Next.js matrix in Docker
-        run: docker compose -f e2e/docker-compose.yml run --build --rm -T e2e sh -c "npm ci && node e2e/next/run.mjs"
+        run: >-
+          docker compose -f e2e/docker-compose.yml run --build --rm -T e2e
+          sh -c "npm ci && node e2e/next/run.mjs --shard=${{ matrix.shard }}/${{ strategy.job-total }}"
 
       - name: Upload Playwright report and server logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: playwright-report-next
+          name: playwright-report-next-${{ matrix.shard }}
           path: |
             e2e/next/test-results/
             e2e/next/logs/

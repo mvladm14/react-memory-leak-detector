@@ -21,6 +21,7 @@
 // Usage (from the repo root or anywhere):
 //   node e2e/next/run.mjs                          # full matrix
 //   node e2e/next/run.mjs next16:webpack next14:webpack next16:webpack:production
+//   node e2e/next/run.mjs --shard=1/3              # one of three parts, as in CI
 //   SKIP_INSTALL=1 node e2e/next/run.mjs next16:turbopack   # reuse installs
 //   CHROMIUM_PATH=/path/to/chrome node e2e/next/run.mjs     # use a local browser
 
@@ -37,6 +38,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { selectCombos } from "../select-combos.mjs";
 
 const NEXT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const E2E = path.resolve(NEXT_DIR, "..");
@@ -119,12 +121,7 @@ const ALL = [
   })),
 ];
 
-const wanted = process.argv.slice(2);
-const combos = wanted.length ? ALL.filter((c) => wanted.includes(c.id)) : ALL;
-if (!combos.length) {
-  console.error(`No combos matched ${JSON.stringify(wanted)}. Valid: ${ALL.map((c) => c.id).join(", ")}`);
-  process.exit(2);
-}
+const combos = selectCombos(ALL, (c) => c.id);
 
 const sh = (cmd, cwd, env) =>
   execSync(cmd, { cwd, stdio: "inherit", env: { ...process.env, ...env } });
