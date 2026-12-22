@@ -8,6 +8,12 @@ export const tick = (name: string): void => {
   runs[name] = (runs[name] ?? 0) + 1;
 };
 
+/**
+ * The cleanups a scenario with several leaks does have, by name: none, until a
+ * spec adds them, the way a developer fixes one leak after the other.
+ */
+export const fixed = new Set<string>();
+
 /** Stands in for a socket: something long-lived that emits events. */
 export const bus = new EventTarget();
 

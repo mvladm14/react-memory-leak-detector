@@ -146,6 +146,40 @@ describe("what a leak event blames", () => {
     expect(orphans).toEqual([]);
   });
 
+  it("keeps several apart by owner, kind and target, and counts over all instances", () => {
+    const leakOne = () => {
+      const card = mount("Card");
+      const hook = mount("useHotkey", card);
+      own(card, () => {
+        setInterval(noop, 1e6);
+        setInterval(noop, 1e6);
+        document.addEventListener("scroll", () => {});
+        document.addEventListener("keydown", () => {});
+      });
+      own(hook, () => document.addEventListener("keydown", () => {}));
+      [hook, card].forEach(unmount);
+    };
+    leakOne();
+    leakOne();
+    collect();
+    const listener = { kind: "addEventListener", count: 2 };
+    const hotkey = { ...listener, owner: "Card › useHotkey", detail: '"keydown" on document' };
+    // One event per component or hook. The most frequent first.
+    expect(leaks.map((l) => [l.component, l.stale, l.retainers])).toEqual([
+      [
+        "Card",
+        2,
+        [
+          { owner: "Card", kind: "setInterval", count: 4 },
+          { ...listener, owner: "Card", detail: '"scroll" on document' },
+          { ...listener, owner: "Card", detail: '"keydown" on document' },
+          hotkey,
+        ],
+      ],
+      ["useHotkey", 2, [hotkey]],
+    ]);
+  });
+
   it("blames only the instances that leaked, not mounted ones of the same name", () => {
     const gone = mount("Card");
     const mounted = mount("Card");

@@ -125,6 +125,85 @@ if (process.env.BUILD) {
       expect(text(leak?.retainers), COMBO).toEqual(["LeakFromClick: setInterval ×2"]);
     });
 
+    // Several leaks in one component, fixed one after the other.
+    test.describe("several retainers", () => {
+      const INTERVAL = "LeakSeveral: setInterval ×1";
+      const RESIZE = 'LeakSeveral: addEventListener "resize" on window ×1';
+      const HOTKEY = 'LeakSeveral › useHotkey: addEventListener "keydown" on document ×1';
+
+      /** A visit on a fresh page, with these cleanups in place. */
+      async function visitFixed(page: Page, scenario: string, fixes: string[], times = 1) {
+        await open(page);
+        await page.evaluate((names) => {
+          names.forEach((name) => window.__attribution!.fixed.add(name));
+        }, fixes);
+        return visit(page, scenario, times);
+      }
+
+      test("one event lists them all, with the hook that registered one", async ({ page }) => {
+        const warnings: string[] = [];
+        page.on("console", (msg) => {
+          if (msg.type() === "warning") warnings.push(msg.text());
+        });
+        const { leaks } = await visitFixed(page, "LeakSeveral", [], 2);
+        const leak = leaks.filter((l) => l.component === "LeakSeveral").at(-1);
+        expect(leak?.stale, COMBO).toBe(2);
+        // Counted over all the instances.
+        expect(text(leak?.retainers), COMBO).toEqual(
+          [INTERVAL, RESIZE, HOTKEY].map((r) => r.replace("×1", "×2")).sort(),
+        );
+        // The listener is the component's own callback: it holds the component,
+        // not the hook that registered it, which was freed.
+        expect([...new Set(leaks.map((l) => l.component))], COMBO).toEqual(["LeakSeveral"]);
+        const warning = warnings.find((w) => w.includes("Suspected leak: LeakSeveral "));
+        for (const part of ["setInterval", '"resize" on window', '"keydown" on document']) {
+          expect(warning, COMBO).toContain(part);
+        }
+      });
+
+      // Each of them is a real retainer: the only one left still leaks it.
+      for (const [fixes, left] of [
+        [["resize", "hotkey"], INTERVAL],
+        [["interval", "hotkey"], RESIZE],
+        [["interval", "resize"], HOTKEY],
+      ] as Array<[string[], string]>) {
+        test(`with ${fixes.join(" and ")} fixed, it still leaks, and only the other is listed`, async ({
+          page,
+        }) => {
+          const { leaks } = await visitFixed(page, "LeakSeveral", fixes);
+          const leak = leaks.find((l) => l.component === "LeakSeveral");
+          expect(text(leak?.retainers), COMBO).toEqual([left]);
+        });
+      }
+
+      test("with all of them fixed, nothing is reported", async ({ page }) => {
+        const { leaks, orphans } = await visitFixed(page, "LeakSeveral", [
+          "interval",
+          "resize",
+          "hotkey",
+        ]);
+        expect([leaks, orphans], COMBO).toEqual([[], []]);
+      });
+
+      // The list is what is still active, which needn't all hold the component.
+      // Whatever doesn't is reported as still running once the rest is fixed.
+      test("what doesn't hold the component is listed too, and outlives the fix", async ({ page }) => {
+        const before = await visitFixed(page, "LeakBesidePolling", []);
+        expect(
+          text(before.leaks.find((l) => l.component === "LeakBesidePolling")?.retainers),
+          COMBO,
+        ).toEqual([
+          'LeakBesidePolling: addEventListener "resize" on window ×1',
+          "LeakBesidePolling: setInterval ×1",
+        ]);
+        expect(before.orphans, COMBO).toEqual([]);
+
+        const after = await visitFixed(page, "LeakBesidePolling", ["resize"]);
+        expect(after.leaks, COMBO).toEqual([]);
+        expect(text(after.orphans), COMBO).toEqual(["LeakBesidePolling: setInterval ×1"]);
+      });
+    });
+
     const ORPHANS: Array<[string, string]> = [
       ["OrphanModuleFunction", "OrphanModuleFunction: setInterval ×3"],
       ["OrphanHelper", "OrphanHelper: setInterval ×3"],

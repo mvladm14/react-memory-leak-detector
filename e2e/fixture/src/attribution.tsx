@@ -4,7 +4,7 @@ import "react-memory-leak-detector/runtime";
 import { StrictMode, useEffect, useState, type ComponentType } from "react";
 import { mountSync } from "./mount";
 import * as scenarios from "./attribution/scenarios";
-import { runs } from "./attribution/outside";
+import { fixed, runs } from "./attribution/outside";
 
 // The attribution entry (/attribution.html), driven by
 // playwright/attribution.spec.ts through `window.__attribution`.
@@ -43,6 +43,7 @@ export const attribution = {
   leaks,
   orphans,
   runs,
+  fixed,
   names: Object.keys(scenarios) as Name[],
   async mount(name: Name | null) {
     show(name);

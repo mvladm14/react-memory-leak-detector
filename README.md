@@ -215,7 +215,13 @@ Suspected leak: UserCard — … Still active: setInterval (UserCard › usePoll
 That is the likely cause, and usually the whole story: clear that interval when
 the component unmounts. In leak events and `report()` it is
 `retainers: [{ owner, kind, detail, count }]`, `detail` being what it is attached
-to (`"resize" on window`). An empty list means none of these hold the component:
+to (`"resize" on window`), and `count` the total over all the stale instances.
+
+With several entries, clean up all of them: any one can hold the component by
+itself, and it is reported until the last of those is gone. (The list is what is
+still active, which needn't all hold the component. An entry that doesn't is
+reported as [still running](#still-running-after-unmount) once the others are
+fixed.) An empty list means none of these hold the component:
 look for a store, a cache or a module-level variable, with a heap snapshot
 (below). `window.__heapTracker.registrations()` lists the whole ledger, mounted
 components included.

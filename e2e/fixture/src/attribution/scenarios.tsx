@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import {
   bus,
   connect,
+  fixed,
   observeShared,
   onResize,
   pollAgain,
@@ -131,6 +132,51 @@ export function LeakObserver() {
     new ResizeObserver((entries) => setSize(entries.length)).observe(document.body);
   }, []);
   return <p>{size}</p>;
+}
+
+/** Registers the caller's callback as it is: that holds the caller, not the hook. */
+function useHotkey(onPress: () => void) {
+  useEffect(() => {
+    document.addEventListener("keydown", onPress);
+    return () => {
+      if (fixed.has("hotkey")) document.removeEventListener("keydown", onPress);
+    };
+  }, []);
+}
+
+/** Three leaks, in two places. Each would hold the component by itself. */
+export function LeakSeveral() {
+  const [n, setN] = useState(0);
+  const bump = () => setN((x) => x + 1);
+  useEffect(() => {
+    const id = setInterval(() => bump(), 1000);
+    return () => {
+      if (fixed.has("interval")) clearInterval(id);
+    };
+  }, []);
+  useEffect(() => {
+    const onResize = () => bump();
+    window.addEventListener("resize", onResize);
+    return () => {
+      if (fixed.has("resize")) window.removeEventListener("resize", onResize);
+    };
+  }, []);
+  useHotkey(() => bump());
+  return <p>{n}</p>;
+}
+
+/** Two leaks, but only the listener holds the component: see startPolling(). */
+export function LeakBesidePolling() {
+  const [n, setN] = useState(0);
+  useEffect(() => {
+    startPolling(1);
+    const onResize = () => setN((x) => x + 1);
+    window.addEventListener("resize", onResize);
+    return () => {
+      if (fixed.has("resize")) window.removeEventListener("resize", onResize);
+    };
+  }, []);
+  return <p>{n}</p>;
 }
 
 // ── Freed, but still running: the callback uses nothing of the component ────
