@@ -65,6 +65,15 @@ export default defineConfig({
       input: ["index.html", "late.html", "defaults.html", "attribution.html"].map((page) =>
         fileURLToPath(new URL(page, import.meta.url)),
       ),
+      output: {
+        // Stands for library code, so it gets a chunk of its own, like a library
+        // would. In the components' chunk, the minifier can inline a helper into
+        // the only component that calls it. What the helper creates then really
+        // does hold that component, and the leak specs rightly fail.
+        codeSplitting: {
+          groups: [{ name: "outside", test: /[\\/]attribution[\\/]outside\.ts$/ }],
+        },
+      },
     },
   },
 });
