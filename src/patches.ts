@@ -8,6 +8,12 @@
 // The page must not be able to tell. Arguments, `this`, return values, errors,
 // listener de-duplication and removal all stay the native function's.
 //
+// Every wrapper is a function named `heapTrackerCallback`. In a heap snapshot it
+// sits between the browser's timer or listener and the component's own callback,
+// and the name says what it is. For the same reason, nothing here holds a
+// callback or wrapper strongly: the snapshot would show this module as a
+// retainer next to the real one.
+//
 // Not patched, on purpose: `queueMicrotask`, which React flushes updates in.
 // Owning those would attribute one component's effects to whichever component
 // called `setState`.
@@ -46,7 +52,7 @@ function patchScheduler(
         return native.apply(window, args);
       }
       const registration = record(owner, name, null);
-      args[0] = function (this: unknown, ...callbackArgs: unknown[]) {
+      args[0] = function heapTrackerCallback(this: unknown, ...callbackArgs: unknown[]) {
         if (!repeats) {
           release(registration);
           active.delete(id);
@@ -82,12 +88,13 @@ function patchScheduler(
  * and the wrapper the browser holds in place of `callback`.
  *
  * Kept after the listener is removed, to use the same wrapper if it is added
- * again: the browser sees one function per callback, as without the patch.
+ * again: the browser sees one function per callback, as without the patch. (Or a
+ * new one, if nobody has the old one any more and could tell.)
  */
 type Slot = {
   type: string;
   capture: boolean;
-  wrapper: AnyFunction;
+  wrapper: WeakRef<AnyFunction> | null;
   /** Whether the browser has it now, and if so, how it was added. */
   active: boolean;
   once: boolean;
@@ -108,26 +115,18 @@ function deactivate(slot: Slot): void {
   slot.forgetSignal = null;
 }
 
-function createSlot(callback: object, type: string, capture: boolean): Slot {
-  const slot: Slot = {
-    type,
-    capture,
-    active: false,
-    once: false,
-    owner: null,
-    registration: null,
-    forgetSignal: null,
-    wrapper(event: Event) {
-      // The browser has removed it already.
-      if (slot.once) deactivate(slot);
-      const call = () =>
-        typeof callback === "function"
-          ? callback.call(this, event)
-          : (callback as EventListenerObject).handleEvent(event);
-      return slot.owner ? runAs(slot.owner, call) : call();
-    },
+function createWrapper(slot: Slot, callback: object): AnyFunction {
+  const wrapper = function heapTrackerCallback(this: unknown, event: Event) {
+    // The browser has removed it already.
+    if (slot.once) deactivate(slot);
+    const call = () =>
+      typeof callback === "function"
+        ? callback.call(this, event)
+        : (callback as EventListenerObject).handleEvent(event);
+    return slot.owner ? runAs(slot.owner, call) : call();
   };
-  return slot;
+  slot.wrapper = new WeakRef<AnyFunction>(wrapper);
+  return wrapper;
 }
 
 function patchListeners(): void {
@@ -162,9 +161,10 @@ function patchListeners(): void {
     const capture = captureOf(options);
     let slot = find(callback, target, type, capture);
     if (!slot && !owner) return nativeAdd.apply(target, args);
-    if (slot?.active) {
+    let wrapper = slot?.wrapper?.deref();
+    if (slot?.active && wrapper) {
       // Already added: hand the browser the same function, which it ignores.
-      args[1] = slot.wrapper;
+      args[1] = wrapper;
       return nativeAdd.apply(target, args);
     }
 
@@ -175,7 +175,16 @@ function patchListeners(): void {
     }
 
     if (!slot) {
-      slot = createSlot(callback, type, capture);
+      slot = {
+        type,
+        capture,
+        wrapper: null,
+        active: false,
+        once: false,
+        owner: null,
+        registration: null,
+        forgetSignal: null,
+      };
       // The same callback may be there unwrapped, added before the runtime
       // loaded or by code no component owns. Adding the wrapper next to it
       // would call it twice.
@@ -186,7 +195,8 @@ function patchListeners(): void {
       if (siblings) siblings.push(slot);
       else byTarget.set(target, [slot]);
     }
-    args[1] = slot.wrapper;
+    wrapper ??= createWrapper(slot, callback);
+    args[1] = wrapper;
     nativeAdd.apply(target, args);
 
     slot.active = true;
@@ -218,7 +228,7 @@ function patchListeners(): void {
       const slot = find(callback, target, String(args[0]), captureOf(args[2]));
       if (slot) {
         deactivate(slot);
-        args[1] = slot.wrapper;
+        args[1] = slot.wrapper?.deref() ?? callback;
       }
     }
     return nativeRemove.apply(target, args);
@@ -239,7 +249,7 @@ function patchPromises(): void {
     let registration: Registration | null = null;
     const [onFulfilled, onRejected] = args.map((handler) =>
       typeof handler === "function"
-        ? (value: unknown) => {
+        ? function heapTrackerCallback(value: unknown) {
             if (registration) release(registration);
             return runAs(owner, () => handler(value));
           }
@@ -282,7 +292,7 @@ function patchObserver(name: RegistrationKind): void {
       const wrapped =
         owner && typeof callback === "function"
           ? [
-              function (this: unknown, ...callbackArgs: unknown[]) {
+              function heapTrackerCallback(this: unknown, ...callbackArgs: unknown[]) {
                 return runAs(owner, () => callback.apply(this, callbackArgs));
               },
               ...args.slice(1),
