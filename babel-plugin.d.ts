@@ -46,6 +46,14 @@ declare namespace babelPluginHeapMarkers {
      * @default false
      */
     skipServerComponents?: boolean;
+    /**
+     * Record which component or hook registered each timer, listener, promise
+     * and observer, so leaks are reported with their likely cause. Development
+     * only: with the Babel plugin, Babel's `development` environment. `false`
+     * leaves closures as they are and records nothing.
+     * @default true
+     */
+    attribution?: boolean;
 
     // The following are forwarded to the runtime at load time (the plugin injects
     // `window.__heapTrackerOptions` when any differ from their defaults).
