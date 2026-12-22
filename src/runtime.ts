@@ -22,6 +22,7 @@
 //   - witness.ts      : proof a major collection ran since an instance went stale
 //   - sweep.ts        : sweep / report / forceGc
 //   - support.ts      : WeakRef / FinalizationRegistry feature detection
+//   - extension.ts    : where attribution (development only) plugs in
 //
 // This file is the public entry: it assembles the api, installs it on window,
 // and runs the sweep loop.
@@ -33,15 +34,25 @@ import {
   onSweepIntervalChange,
   setPluginOptions,
 } from "./config.js";
+import { extension } from "./extension.js";
 import { markMounted, markUnmounted, track } from "./lifecycle.js";
 import { forceGc, report, sweep } from "./sweep.js";
-import { subscribe } from "./subscribers.js";
+import { subscribe, subscribeOrphans } from "./subscribers.js";
 import { supported } from "./support.js";
-import type { HeapTrackerOptions } from "./types.js";
+import type { HeapTrackerOptions, TrackerApi } from "./types.js";
 
-export type { LeakEvent, LeakListener, HeapTrackerOptions } from "./types.js";
+export type {
+  HeapTrackerOptions,
+  LeakEvent,
+  LeakListener,
+  OrphanEvent,
+  OrphanListener,
+  RegistrationKind,
+  RegistrationRow,
+  Retainer,
+} from "./types.js";
 
-const api = {
+const api: TrackerApi = {
   track,
   markMounted,
   markUnmounted,
@@ -51,13 +62,14 @@ const api = {
   configure,
   getOptions,
   subscribe,
-  /** @internal Called by code the Babel plugin injects; see config.ts. */
+  subscribeOrphans,
+  registrations: () => extension.current?.registrations() ?? [],
   setPluginOptions,
 };
 
 declare global {
   interface Window {
-    __heapTracker?: typeof api;
+    __heapTracker?: TrackerApi;
     /**
      * Set before the runtime loads to configure it without a code import-order
      * step. Overrides the runtime options passed to the build plugin;
@@ -95,6 +107,7 @@ function restartSweepLoop(): void {
 }
 
 function install(): void {
+  extension.current?.install(api);
   window.__heapTracker = api;
 
   // `configure({ sweepIntervalMs: ... })` needs to restart the loop with the

@@ -16,22 +16,33 @@
 // `Symbol.toStringTag` (`ComponentName$Heap`), the instance is tracked, and
 // the mount/unmount is then applied normally.
 
+import { extension } from "./extension.js";
 import { getStats, instanceToEntry, live, registry } from "./store.js";
 import type { LiveEntry } from "./types.js";
 import { syncWitness } from "./witness.js";
 
 const MARKER_SUFFIX = "$Heap";
 
-function register(instance: object, componentName: string): LiveEntry {
-  const now = Date.now();
-  const entry: LiveEntry = {
+/** Entries made by `ownerOf` for instances the tracker hasn't registered yet. */
+const unregistered = new WeakMap<object, LiveEntry>();
+
+function createEntry(instance: object, componentName: string): LiveEntry {
+  return {
     ref: new WeakRef(instance),
     componentName,
-    createdAt: now,
+    createdAt: Date.now(),
     mountCount: 0,
     unmountedAt: null,
     witness: null,
+    parent: null,
   };
+}
+
+function register(instance: object, componentName: string): LiveEntry {
+  const now = Date.now();
+  const entry = unregistered.get(instance) ?? createEntry(instance, componentName);
+  unregistered.delete(instance);
+  entry.parent = extension.current?.parentFor(componentName) ?? null;
   live.add(entry);
   instanceToEntry.set(instance, entry);
   registry.register(instance, entry);
@@ -68,6 +79,21 @@ export function componentNameOf(instance: object): string {
 /** Track an instance that rendered before the runtime was installed. */
 function adopt(instance: object): LiveEntry {
   return register(instance, componentNameOf(instance));
+}
+
+/**
+ * The entry to attribute an instance's registrations to. Its code can run
+ * before the tracker has seen it, when it rendered before the runtime loaded.
+ * That must not register it: `markUnmounted` takes its own first sighting to
+ * mean "was mounted", which a registered entry that never mounted would hide.
+ */
+export function ownerOf(instance: object): LiveEntry {
+  let entry = instanceToEntry.get(instance) ?? unregistered.get(instance);
+  if (!entry) {
+    entry = createEntry(instance, componentNameOf(instance));
+    unregistered.set(instance, entry);
+  }
+  return entry;
 }
 
 export function markMounted(instance: object): void {

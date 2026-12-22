@@ -8,7 +8,7 @@
 //      >=20.19) guesses ESM for a typeless .js file that uses `import` syntax,
 //      so a missing marker only logs a warning there; older Node fails with
 //      "Cannot use import statement outside a module".
-//   2. dist/runtime.js imports cleanly, which catches relative imports that
+//   2. the runtime's entries (package.json "exports") import cleanly, which catches relative imports that
 //      Node's ESM resolver can't find (e.g. "./config" instead of
 //      "./config.js"). Outside a browser there is no `window`, so importing the
 //      runtime has no side effects.
@@ -33,10 +33,13 @@ if (type !== "module") {
   fail(`dist/package.json must declare "type": "module" (found ${JSON.stringify(type)}).`);
 }
 
-try {
-  await import(pathToFileURL(path.join(dist, "runtime.js")).href);
-} catch (err) {
-  fail(`Node cannot load dist/runtime.js: ${err.message}`);
+const entries = ["heap-markers-runtime.js", "heap-markers-runtime-development.js"];
+for (const entry of entries) {
+  try {
+    await import(pathToFileURL(path.join(dist, entry)).href);
+  } catch (err) {
+    fail(`Node cannot load dist/${entry}: ${err.message}`);
+  }
 }
 
-console.log("[check-dist] dist/runtime.js loads in plain Node");
+console.log(`[check-dist] ${entries.join(" and ")} load in plain Node`);

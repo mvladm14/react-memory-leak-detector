@@ -3,9 +3,17 @@
 // `warnCooldownMs` has elapsed — same gating as the console warning.
 
 import { _config } from "./config.js";
-import type { LeakEvent, LeakListener } from "./types.js";
+import type {
+  LeakEvent,
+  LeakListener,
+  OrphanEvent,
+  OrphanListener,
+} from "./types.js";
 
 const listeners = new Set<LeakListener>();
+// Kept apart from leak events, so a sink fed by `subscribe()` sees no new kind
+// of event.
+const orphanListeners = new Set<OrphanListener>();
 
 export function subscribe(listener: LeakListener): () => void {
   listeners.add(listener);
@@ -18,8 +26,23 @@ export function hasListeners(): boolean {
   return listeners.size > 0;
 }
 
+export function subscribeOrphans(listener: OrphanListener): () => void {
+  orphanListeners.add(listener);
+  return () => {
+    orphanListeners.delete(listener);
+  };
+}
+
 export function emitLeak(event: LeakEvent): void {
-  listeners.forEach((listener) => {
+  emit(listeners, event);
+}
+
+export function emitOrphan(event: OrphanEvent): void {
+  emit(orphanListeners, event);
+}
+
+function emit<E>(to: Set<(event: E) => void>, event: E): void {
+  to.forEach((listener) => {
     try {
       listener(event);
     } catch (err) {

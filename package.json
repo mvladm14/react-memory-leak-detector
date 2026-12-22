@@ -38,7 +38,8 @@
     },
     "./runtime": {
       "types": "./dist/runtime.d.ts",
-      "default": "./dist/runtime.js"
+      "development": "./dist/heap-markers-runtime-development.js",
+      "default": "./dist/heap-markers-runtime.js"
     }
   },
   "typesVersions": {
