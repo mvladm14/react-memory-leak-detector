@@ -5,7 +5,8 @@ name: e2e
 # detection across the @vitejs/plugin-react v5/v6 x engine oxc/babel x
 # React 17/18/19 matrix, plus React 19 with the React Compiler.
 # A second job does the same for Next.js (e2e/next/).
-# Runs inside a Docker container with the repo bind-mounted (see e2e/).
+# Runs on the runner itself, which has the system libraries Chromium needs. The
+# Docker image in e2e/ is for local runs: building it took over a minute per job.
 on:
   push:
     branches: [main]
@@ -40,16 +41,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          # Nothing here pushes; keep the token out of .git/config, which is
-          # bind-mounted into the container that runs the installs.
+          # Nothing here pushes; keep the token out of .git/config, where
+          # install scripts could read it.
           persist-credentials: false
 
-      - name: Run the leak-detector matrix in Docker
-        # Builds the harness image (Node 22 + Playwright Chromium), bind-mounts
-        # the repo, and runs this job's share of the combos.
-        run: >-
-          docker compose -f e2e/docker-compose.yml run --build --rm -T e2e
-          sh -c "npm ci && node e2e/run.mjs --shard=${{ matrix.shard }}/${{ strategy.job-total }}"
+      - name: Use Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run this job's share of the matrix
+        # Also installs the fixture and Playwright's Chromium.
+        run: node e2e/run.mjs --shard=${{ matrix.shard }}/${{ strategy.job-total }}
 
       - name: Upload Playwright report on failure
         if: failure()
@@ -81,10 +88,17 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Run the Next.js matrix in Docker
-        run: >-
-          docker compose -f e2e/docker-compose.yml run --build --rm -T e2e
-          sh -c "npm ci && node e2e/next/run.mjs --shard=${{ matrix.shard }}/${{ strategy.job-total }}"
+      - name: Use Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run this job's share of the Next.js matrix
+        run: node e2e/next/run.mjs --shard=${{ matrix.shard }}/${{ strategy.job-total }}
 
       - name: Upload Playwright report and server logs on failure
         if: failure()

@@ -110,7 +110,7 @@ keeps its cache).
 
 ## Run it
 
-In Docker (mounts the repo, as the CI does):
+In Docker (mounts the repo):
 
 ```bash
 cd e2e && docker compose run --build --rm e2e
@@ -122,8 +122,8 @@ A single combo:
 cd e2e && docker compose run --build --rm e2e sh -c "npm ci && node e2e/run.mjs v6:oxc"
 ```
 
-Natively (needs Node ≥20.19 and a one-time `npx playwright install chromium`,
-or point `CHROMIUM_PATH` at a local Chromium):
+Natively, as the CI does (needs Node ≥20.19 and a one-time
+`npx playwright install chromium`, or point `CHROMIUM_PATH` at a local Chromium):
 
 ```bash
 node e2e/run.mjs            # full matrix
