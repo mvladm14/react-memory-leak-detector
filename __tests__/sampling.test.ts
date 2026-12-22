@@ -1,6 +1,10 @@
 // `sampleRate`: the runtime is always loaded, first thing, and decides itself
 // whether this page load takes part. One that doesn't must be as good as untouched.
 
+// Makes this file a module: in a script, `TestWindow` would be global and clash with
+// the one in runtime.test.ts when both run in the same Jest worker.
+export {};
+
 type TestWindow = Window &
   typeof globalThis & {
     __heapTracker?: any;

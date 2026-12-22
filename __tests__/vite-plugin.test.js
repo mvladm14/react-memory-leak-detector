@@ -78,7 +78,7 @@ describe("react-memory-leak-detector/vite", () => {
     };
 
     it("attribution: in builds too, injected code and runtime alike", async () => {
-      for (const engine of ["oxc", "babel"]) {
+      for (const engine of oxcAvailable ? ["oxc", "babel"] : ["babel"]) {
         const plugin = build({ engine, production: { attribution: true } });
         const { code } = await transform(plugin, COMPONENT, "/app/src/MyComponent.tsx");
         expect(code).toContain("__heap_run(() => _heap_, ");
