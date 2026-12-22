@@ -269,6 +269,11 @@ are then reported without a cause.
 
 ### With a heap snapshot
 
+To try this on leaks you know, [demo/](demo/README.md) has eight of them, each next
+to its fix, and what to look for in the snapshot. (In development, a function
+named `heapTrackerCallback` sits between a component's callback and the browser's
+timer or listener: the detector's own wrapper.)
+
 In Chrome DevTools → Memory, take a snapshot and filter for
 `ComponentName$Heap`:
 

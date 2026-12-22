@@ -44,6 +44,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Internal
 
+- New `demo/`: leaky components and hooks next to their fixed versions, to check
+  what is reported against a heap snapshot.
 - `src/extension.ts` is the only place the core runtime knows of attribution. The
   rest is in `src/attribution.ts`, `owner.ts`, `ledger.ts` and `patches.ts`, and
   `lib/owner-source.js` for the injected code, which explains why it looks the way
