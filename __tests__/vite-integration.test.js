@@ -10,12 +10,15 @@
 // assert indirectly:
 //   1. Markers are injected through Vite's actual dev pipeline (createServer +
 //      transformRequest), ahead of the JSX transform.
-//   2. `apply: "serve"` really strips markers from a production build.
+//   2. A production build that didn't opt in gets no markers, and no runtime.
 //
 // `vite` is ESM-only, so it's loaded via dynamic import() inside each test
 // (works on every supported Node, unlike a top-level require). The engine is
 // left at its default: on Node <20.19 (no oxc-parser) it falls back to Babel,
 // but either engine injects the same markers, so these tests need no gate.
+const { execFileSync } = require("child_process");
+const fs = require("fs");
+const os = require("os");
 const path = require("path");
 const heapMarkers = require("../vite");
 
@@ -37,8 +40,9 @@ describe("react-memory-leak-detector/vite — real Vite integration", () => {
       expect(result).not.toBeNull();
       // Marker injected before Vite's own JSX transform ran.
       expect(result.code).toContain("Widget$Heap");
-      // The nested `function handleClick()` declaration was captured (F2).
-      expect(result.code).toContain("_heap_ && 0;");
+      // The nested `function handleClick()` declaration was captured (F2), and
+      // runs as its component: attribution is on in the dev server.
+      expect(result.code).toMatch(/function handleClick\(\) \{\s*return __heap_run\(\(\) => _heap_, /);
       // Sanity: this really is our component's code.
       expect(result.code).toContain("widget-marker-probe");
     } finally {
@@ -46,7 +50,7 @@ describe("react-memory-leak-detector/vite — real Vite integration", () => {
     }
   }, 30000);
 
-  it("does NOT inject markers into a production build (apply: 'serve')", async () => {
+  it("does NOT inject markers into a production build", async () => {
     const { build } = await import("vite");
     const output = await build({
       configFile: false,
@@ -72,7 +76,49 @@ describe("react-memory-leak-detector/vite — real Vite integration", () => {
       .join("\n");
     // The component IS in the bundle...
     expect(code).toContain("widget-marker-probe");
-    // ...but no markers, because the plugin only applies to the dev server.
+    // ...but no markers: the plugin only instruments the dev server's modules.
     expect(code).not.toContain("$Heap");
+  }, 60000);
+
+  // README: the app imports the runtime on its first line, unconditionally.
+  // Resolved like an installed package, through the real "exports" map.
+  it.each([
+    ["not opted in: the import leaves nothing behind", {}, false],
+    ["opted in: the detector, without attribution", { production: true }, true],
+  ])("production build, %s", async (_label, options, ships) => {
+    const { build } = await import("vite");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "heap-vite-"));
+    const installed = path.join(dir, "node_modules", "react-memory-leak-detector");
+    fs.mkdirSync(installed, { recursive: true });
+    const root = path.resolve(__dirname, "..");
+    fs.copyFileSync(path.join(root, "package.json"), path.join(installed, "package.json"));
+    execFileSync(process.execPath, [
+      require.resolve("typescript/bin/tsc"),
+      "-p", path.join(root, "tsconfig.json"),
+      "--outDir", path.join(installed, "dist"),
+    ]);
+    fs.writeFileSync(
+      path.join(dir, "main.js"),
+      'import "react-memory-leak-detector/runtime";\nconsole.log("app-probe");\n',
+    );
+    // As on the command line; Jest's NODE_ENV=test isn't a production build.
+    const { NODE_ENV } = process.env;
+    process.env.NODE_ENV = "production";
+    try {
+      const output = await build({
+        configFile: false,
+        root: dir,
+        logLevel: "silent",
+        plugins: [heapMarkers({ silent: true, ...options })],
+        build: { write: false, minify: false, rollupOptions: { input: path.join(dir, "main.js") } },
+      });
+      const code = [output].flat().flatMap((o) => o.output).map((c) => c.code).join("\n");
+      expect(code).toContain("app-probe");
+      expect(code.includes("__heapTracker")).toBe(ships);
+      expect(code).not.toMatch(/requestIdleCallback|enterHook/);
+    } finally {
+      process.env.NODE_ENV = NODE_ENV;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   }, 60000);
 });

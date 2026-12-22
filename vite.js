@@ -26,8 +26,8 @@
  * original JSX/TS source and re-emitting it untouched apart from the injected
  * markers — the React plugin does its normal transform afterward.
  *
- * Usage (dev-only by default — `apply: "serve"`, so markers are stripped from
- * production builds automatically; `production: true` instruments builds too):
+ * Usage (dev-only by default: production builds get no markers, and an empty
+ * module in place of the runtime; `production: true` instruments builds too):
  *
  *   import { defineConfig } from "vite";
  *   import react from "@vitejs/plugin-react";
@@ -49,8 +49,10 @@
  *   exclude       — RegExp of files to skip.         Default: none
  *   production    — Also instrument `vite build` output. The markers survive
  *                   minification. Default: false.
+ *   attribution   — Record what registered each timer, listener, promise and
+ *                   observer (dev server only). Default: true
  *   apply         — Vite `apply` ("serve"|"build"|fn). Overrides `production`.
- *                   Default: "serve" (dev), or both with `production: true`.
+ *                   Default: none; the plugin itself tells dev from build.
  *   silent        — Suppress the one-line "using <engine> engine" banner.
  *                   Default: false.
  *   parserPlugins — Extra @babel/parser plugins (Babel engine only; the Oxc
@@ -60,7 +62,9 @@
 const path = require("path");
 const { createEngine } = require("./lib/engine");
 const {
+  EMPTY_MODULE,
   isOptionsModule,
+  isRuntimeModule,
   optionsModuleSource,
   runtimeOptionsOf,
 } = require("./lib/runtime-options");
@@ -154,17 +158,58 @@ function withRuntimeOptions(plugin, runtimeOptions) {
   };
 }
 
+/**
+ * In a production build that didn't opt in: instrument nothing, and replace
+ * the runtime with an empty module. The app imports it unconditionally, first
+ * thing, which no `if (import.meta.env.DEV)` could do.
+ */
+function withoutProduction(plugin, isBuild) {
+  return {
+    ...plugin,
+    transform(code, id) {
+      if (!isBuild()) return plugin.transform.call(this, code, id);
+      return isRuntimeModule(id) ? { code: EMPTY_MODULE, map: null } : null;
+    },
+  };
+}
+
 module.exports = function heapMarkersVite(options = {}) {
   const { production = false, ...engineOptions } = options;
+  let config = null;
   // Engine selection (explicit, or Oxc with a Babel fallback) lives in
   // ./lib/engine so the Next.js integration shares it.
-  const plugin = withRuntimeOptions(
-    createEngine(engineOptions),
+  let plugin = withRuntimeOptions(
+    createEngine({
+      ...engineOptions,
+      // In the dev server only, like the runtime's "development" condition.
+      attribution: () =>
+        options.attribution !== false &&
+        config !== null &&
+        config.command === "serve" &&
+        !config.isProduction,
+    }),
     runtimeOptionsOf(engineOptions),
   );
   // A plugin without `apply` runs in dev and build. An explicit `apply` wins.
-  if (production && options.apply === undefined) delete plugin.apply;
-  return withOrderingGuard(plugin, Boolean(options.silent));
+  if (options.apply === undefined) {
+    delete plugin.apply;
+    if (!production) {
+      plugin = withoutProduction(
+        plugin,
+        () => config !== null && config.command === "build",
+      );
+    }
+  }
+  plugin = withOrderingGuard(plugin, Boolean(options.silent));
+  const { configResolved } = plugin;
+  plugin.configResolved = (resolved) => {
+    config = resolved;
+    // Nothing is instrumented in such a build, in whatever order.
+    if (production || options.apply !== undefined || resolved.command !== "build") {
+      configResolved(resolved);
+    }
+  };
+  return plugin;
 };
 
 module.exports.default = module.exports;

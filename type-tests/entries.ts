@@ -15,13 +15,22 @@ import type { HeapMarkersNextOptions } from "../next";
 import withHeapMarkers from "../next";
 
 // The runtime augments `Window` and exports its option/event types.
-import type { HeapTrackerOptions, LeakEvent } from "../dist/runtime";
+import type {
+  HeapTrackerOptions,
+  LeakEvent,
+  OrphanEvent,
+  RegistrationRow,
+  Retainer,
+} from "../dist/runtime";
+// README "Import the runtime": a plain import, before everything else.
+import "../dist/runtime";
 
 // Babel plugin options (README: `import type { HeapMarkersOptions }`).
 const babelOpts: HeapMarkersOptions = {
   include: /\.[tj]sx?$/,
   excludeNames: [/^useTranslation$/],
   trackHooks: true,
+  attribution: false,
   leakAgeMs: 10000,
 };
 void babelPluginHeapMarkers;
@@ -79,7 +88,19 @@ if (typeof window !== "undefined") {
   void effective;
 }
 
-// README "Import the runtime": subscribe once the dynamic import has resolved.
+// README "Finding the cause".
+window.__heapTracker?.subscribe((event) => {
+  const first: Retainer | undefined = event.retainers?.[0];
+  void `${first?.kind} ${first?.detail ?? ""} ${first?.owner} ${first?.count}`;
+});
+const unsubscribeOrphans = window.__heapTracker?.subscribeOrphans((event: OrphanEvent) => {
+  void `${event.component} ${event.owner} ${event.kind} ${event.count} ${event.leakAgeMs}`;
+});
+void unsubscribeOrphans;
+const ledger: RegistrationRow[] | undefined = window.__heapTracker?.registrations();
+void ledger?.map((r) => r.ownerState === "freed");
+
+// The earlier setup: subscribe once the dynamic import has resolved.
 // `window.__heapTracker` is typed optional, so the README's `?.` form is what
 // type-checks under strict TS (a bare `window.__heapTracker.subscribe` would
 // not, and would throw at runtime before the import resolves).

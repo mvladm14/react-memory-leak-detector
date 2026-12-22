@@ -23,20 +23,66 @@ const COMPONENT = `
 `;
 
 describe("react-memory-leak-detector/vite", () => {
-  it("exposes a pre-enforced, serve-only Vite plugin", () => {
+  // What Vite's `configResolved` tells the plugin about this run.
+  const resolveFor = (plugin, command, isProduction = command === "build") =>
+    plugin.configResolved({ command, isProduction, plugins: [plugin] });
+  const RUNTIME = "/app/node_modules/react-memory-leak-detector/dist/heap-markers-runtime.js";
+
+  it("exposes a pre-enforced Vite plugin that leaves production builds alone", async () => {
     const plugin = heapMarkersVite();
     expect(plugin.name).toBe("react-memory-leak-detector");
     expect(plugin.enforce).toBe("pre");
-    expect(plugin.apply).toBe("serve"); // dev-only by default
-    expect(typeof plugin.transform).toBe("function");
+    // Dev-only by default: it runs in a build, but only to empty the runtime.
+    resolveFor(plugin, "build");
+    expect(await transform(plugin, COMPONENT, "/app/src/MyComponent.tsx")).toBeNull();
+    for (const id of [RUNTIME, RUNTIME.replace(".js", "-development.js"), RUNTIME.replace(/\//g, "\\")]) {
+      expect(await transform(plugin, "import './runtime.js';", id)).toEqual({
+        code: "export {};\n",
+        map: null,
+      });
+    }
+    resolveFor(plugin, "serve");
+    expect(await transform(plugin, COMPONENT, "/app/src/MyComponent.tsx")).not.toBeNull();
+    expect(await transform(plugin, "import './runtime.js';", RUNTIME)).toBeNull();
   });
 
-  it("with `production: true`, runs in `vite build` as well as the dev server", () => {
-    // A Vite plugin without `apply` runs in both.
-    expect(heapMarkersVite({ production: true })).not.toHaveProperty("apply");
+  it("with `production: true`, instruments `vite build` and keeps the runtime", async () => {
+    const plugin = heapMarkersVite({ production: true, silent: true });
+    expect(plugin).not.toHaveProperty("apply");
+    resolveFor(plugin, "build");
+    const built = await transform(plugin, COMPONENT, "/app/src/MyComponent.tsx");
+    expect(built.code).toContain("MyComponent$Heap");
+    expect(built.code).not.toContain("__heap_run("); // no attribution
+    expect(await transform(plugin, "import './runtime.js';", RUNTIME)).toBeNull();
     // An explicit `apply` still wins.
     expect(heapMarkersVite({ production: true, apply: "build" }).apply).toBe("build");
-    expect(heapMarkersVite({ production: false }).apply).toBe("serve");
+  });
+
+  it("doesn't warn about plugin order in a build it leaves alone", () => {
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+    const react = { name: "vite:react-babel", transform() {} };
+    const resolve = (options, command) => {
+      const plugin = heapMarkersVite(options);
+      plugin.configResolved({ command, isProduction: command === "build", plugins: [react, plugin] });
+      return warn.mock.calls.splice(0).length;
+    };
+    expect(resolve({}, "build")).toBe(0);
+    expect(resolve({}, "serve")).toBe(1);
+    expect(resolve({ production: true }, "build")).toBe(1);
+    warn.mockRestore();
+  });
+
+  it("attribution: in the dev server, unless turned off", async () => {
+    const dev = async (options, ...resolved) => {
+      const plugin = heapMarkersVite({ silent: true, ...options });
+      resolveFor(plugin, ...resolved);
+      return (await transform(plugin, COMPONENT, "/app/src/MyComponent.tsx")).code;
+    };
+    expect(await dev({}, "serve")).toContain("__heap_run(() => _heap_, ");
+    expect(await dev({ engine: "babel" }, "serve")).toContain("__heap_run(() => _heap_, ");
+    expect(await dev({ attribution: false }, "serve")).not.toContain("__heap_run(");
+    // `vite --mode production`: the runtime resolved there has none either.
+    expect(await dev({}, "serve", true)).not.toContain("__heap_run(");
   });
 
   it("instruments the same way with `production: true`", async () => {
