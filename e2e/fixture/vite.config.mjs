@@ -14,6 +14,7 @@ import heapMarkers from "react-memory-leak-detector/vite";
 //                                     serves `vite build` output with
 //                                     `vite preview` (minified, React's
 //                                     production build) instead of `vite`.
+//                  "attribution"      the same, with attribution too.
 const require = createRequire(import.meta.url);
 const alias = process.env.PLUGIN_REACT === "v5" ? "plugin-react-v5" : "plugin-react-v6";
 const reactMod = require(alias);
@@ -42,7 +43,11 @@ export default defineConfig({
     // see the JSX. This is the correct order; the plugin also warns if it isn't.
     // warnCooldownMs: a runtime option the specs don't depend on, so they can
     // check it reaches the runtime, once (playwright/leak.spec.ts).
-    heapMarkers({ engine, production: Boolean(process.env.BUILD), warnCooldownMs: 31_000 }),
+    heapMarkers({
+      engine,
+      production: process.env.BUILD === "attribution" ? { attribution: true } : Boolean(process.env.BUILD),
+      warnCooldownMs: 31_000,
+    }),
     react(reactOptions),
   ],
   resolve: { alias: mountAlias },
@@ -57,9 +62,18 @@ export default defineConfig({
   build: {
     // Every page the specs load; `vite build` alone builds only index.html.
     rolldownOptions: {
-      input: ["index.html", "late.html", "defaults.html"].map((page) =>
+      input: ["index.html", "late.html", "defaults.html", "attribution.html"].map((page) =>
         fileURLToPath(new URL(page, import.meta.url)),
       ),
+      output: {
+        // Stands for library code, so it gets a chunk of its own, like a library
+        // would. In the components' chunk, the minifier can inline a helper into
+        // the only component that calls it. What the helper creates then really
+        // does hold that component, and the leak specs rightly fail.
+        codeSplitting: {
+          groups: [{ name: "outside", test: /[\\/]attribution[\\/]outside\.ts$/ }],
+        },
+      },
     },
   },
 });

@@ -112,8 +112,10 @@ describe.each(PIPELINES)(`React Compiler (%s, React ${React.version})`, (_label,
     unmount();
     cleanup();
 
+    // Until both verdicts are in (see late-runtime.gc.ts).
+    const settled = () => !row(fixedName) && (!expectFlagged || row(leakName)?.stale === 1);
     await forceCollect();
-    for (let i = 0; i < 12 && row(fixedName); i++) await forceCollect();
+    for (let i = 0; i < 12 && !settled(); i++) await forceCollect();
     tracker().sweep();
     unsubscribe();
 

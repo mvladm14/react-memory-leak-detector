@@ -1,6 +1,7 @@
 import { useState } from "react";
 import LeakyTimer from "../app/components/LeakyTimer";
 import FixedTimer from "../app/components/FixedTimer";
+import { FirstScreen } from "../app/components/FirstScreen";
 
 // Pages Router route. No "use client" anywhere: every component here is a
 // client component, so it must be instrumented even without the directive.
@@ -17,6 +18,7 @@ export default function Legacy() {
       </button>
       {leaky && <LeakyTimer />}
       {fixed && <FixedTimer />}
+      <FirstScreen />
     </main>
   );
 }

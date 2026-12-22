@@ -14,10 +14,13 @@ const withHeapMarkers = require("../next");
 const loader = require("../lib/next-loader");
 const { serializeOptions, reviveOptions } = require("../lib/next-options");
 const { oxcAvailable } = require("./oxc-available");
-const { OPTIONS_FILE } = require("../lib/runtime-options");
+const { OPTIONS_FILE, RUNTIME_FILE } = require("../lib/runtime-options");
 
 // The runtime's placeholder module, which receives the runtime options.
 const OPTIONS_MODULE_PATH = `/app/node_modules/react-memory-leak-detector/dist/${OPTIONS_FILE}`;
+
+// The runtime's entry in a production build.
+const RUNTIME_MODULE_PATH = `/app/node_modules/react-memory-leak-detector/dist/${RUNTIME_FILE}`;
 
 const LOADER_PATH = path.resolve(__dirname, "../lib/next-loader.js");
 const GLOB = "*.{js,jsx,ts,tsx,mjs,mts,cjs,cts}";
@@ -87,22 +90,47 @@ describe("withHeapMarkers (next config)", () => {
     expect(devClient[0].test.test("/app/page.tsx")).toBe(true);
     expect(devClient[0].exclude.test("/app/node_modules/x/index.js")).toBe(true);
 
-    // Server compilations (RSC + SSR) and production builds are untouched.
+    // Server compilations (RSC + SSR) are untouched, and so is the app's code
+    // in production builds: their one rule empties the runtime.
     expect(webpackRules(config, { dev: true, isServer: true })).toHaveLength(0);
-    expect(webpackRules(config, { dev: false, isServer: false })).toHaveLength(0);
+    for (const isServer of [false, true]) {
+      const production = webpackRules(config, { dev: false, isServer });
+      expect(production).toHaveLength(1);
+      expect(production[0].test.test("/app/page.tsx")).toBe(false);
+      expect(production[0].test.test(RUNTIME_MODULE_PATH)).toBe(true);
+      expect(production[0].test.test(RUNTIME_MODULE_PATH.replace(/\//g, "\\"))).toBe(true);
+    }
+  });
+
+  it("gives the loader the runtime in production builds under Turbopack too", () => {
+    const rules = (version, options) =>
+      withNextVersion(version, () => withHeapMarkers({}, options)).turbopack.rules;
+    for (const options of [{}, { production: { attribution: true } }]) {
+      expect(rules("16.0.0", options)[RUNTIME_FILE]).toEqual({
+        loaders: [{ loader: LOADER_PATH, options }],
+        condition: "production",
+      });
+    }
+    // Options for builds alone need the rule for the options module too.
+    expect(rules("16.0.0", { production: { sampleRate: 0.1 } })[OPTIONS_FILE]).toBeDefined();
+    expect(rules("16.0.0", { production: true })[OPTIONS_FILE]).toBeUndefined();
+    // No conditions on 15.x: the general rule reaches it, the loader decides.
+    expect(rules("15.5.6", {})[RUNTIME_FILE]).toBeUndefined();
   });
 
   it("with `production: true`, also adds it to the production browser compilation", () => {
     const config = withHeapMarkers({}, { production: true });
     for (const dev of [true, false]) {
-      const client = webpackRules(config, { dev, isServer: false });
+      // In production, next to the rule for the runtime.
+      const forApp = (rules) => rules.filter((r) => r.test.test("/app/page.tsx"));
+      const client = forApp(webpackRules(config, { dev, isServer: false }));
       expect(client).toHaveLength(1);
       expect(client[0].use[0]).toEqual({
         loader: LOADER_PATH,
         options: { production: true },
       });
       // Server compilations stay untouched.
-      expect(webpackRules(config, { dev, isServer: true })).toHaveLength(0);
+      expect(forApp(webpackRules(config, { dev, isServer: true }))).toHaveLength(0);
     }
   });
 
@@ -312,6 +340,58 @@ describe("next loader", () => {
       resourcePath: "/app/components/Ticker.tsx",
     });
     expect(code).toBe(COMPONENT);
+  });
+
+  describe("by NODE_ENV", () => {
+    const { NODE_ENV } = process.env;
+    afterEach(() => {
+      process.env.NODE_ENV = NODE_ENV;
+    });
+    const compile = async (env, options = {}) => {
+      process.env.NODE_ENV = env;
+      const { code } = await runLoader(COMPONENT, {
+        options: { engine: "babel", silent: true, ...options },
+        resourcePath: "/app/components/Ticker.tsx",
+      });
+      return code;
+    };
+
+    it("injects attribution in development only", async () => {
+      expect(await compile("development")).toContain("__heap_run(() => _heap_, ");
+      expect(await compile("development", { attribution: false })).not.toContain("__heap_run(");
+      const production = await compile("production", { production: true });
+      expect(production).toContain("Ticker$Heap");
+      expect(production).not.toContain("__heap_run(");
+      const asked = { production: { attribution: true }, attribution: false };
+      expect(await compile("production", asked)).toContain("__heap_run(");
+      expect(await compile("development", asked)).not.toContain("__heap_run(");
+    });
+
+    it("delivers the options for production builds in those only", async () => {
+      const options = { leakAgeMs: 5000, production: { sampleRate: 0.1, leakAgeMs: 9000 } };
+      const load = async (env) => {
+        process.env.NODE_ENV = env;
+        const { code } = await runLoader("…", { options, resourcePath: OPTIONS_MODULE_PATH });
+        return code;
+      };
+      expect(await load("production")).toBe('export default {"leakAgeMs":9000,"sampleRate":0.1};\n');
+      expect(await load("development")).toBe('export default {"leakAgeMs":5000};\n');
+    });
+
+    it("makes the runtime what a production build opted in to", async () => {
+      const load = async (env, options = {}) => {
+        process.env.NODE_ENV = env;
+        const source = 'import "./runtime.js";';
+        const { code } = await runLoader(source, { options, resourcePath: RUNTIME_MODULE_PATH });
+        return code === source ? "kept" : code;
+      };
+      expect(await load("production")).toBe("export {};\n");
+      expect(await load("production", { production: true })).toBe('import "./runtime.js";\n');
+      expect(await load("production", { production: { attribution: true } })).toBe(
+        'import "./attribution.js";\nimport "./runtime.js";\n',
+      );
+      expect(await load("development")).toBe("kept");
+    });
   });
 
   it("honors skipServerComponents (Next 15 Turbopack fallback)", async () => {

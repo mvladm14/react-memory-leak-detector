@@ -17,6 +17,9 @@
 //   babel pre-pass  — the same with the Babel engine (auto-detect fallback).
 //   same pass       — the Babel plugin next to the compiler in one Babel
 //                     config (webpack / .babelrc), in both plugin orders.
+//
+// Each without attribution (production) and with it (development), which
+// injects different code: see lib/owner-source.js.
 
 const babel = require("@babel/core");
 const { createEngine } = require("../lib/engine");
@@ -73,9 +76,48 @@ const HOOKS = `
   };
 `;
 
+// What attribution rewrites: closures that run during render, async functions,
+// custom-hook calls.
+const OWNED = `
+  import { useCallback, useEffect, useMemo, useState } from "react";
+  import { useRemote } from "./remote";
+
+  export function List({ items, url }) {
+    const [data, setData] = useState(null);
+    const { retry } = useRemote(url);
+    const format = (x) => x.name + data;
+    const sorted = useMemo(() => [...items].sort((a, b) => a.id - b.id), [items]);
+    const handlers = useMemo(() => {
+      if (!url) return {};
+      const start = () => setTimeout(retry, 100);
+      return { onMouseDown: start, onTouchStart: start };
+    }, [url, retry]);
+    const save = useCallback(async () => {
+      const r = await fetch(url);
+      setData(await r.json());
+    }, [url]);
+    useEffect(() => {
+      (async () => {
+        try {
+          await save();
+        } catch (e) {
+          retry(e);
+        }
+      })();
+    }, [save, retry]);
+    return <ul onClick={save} {...handlers}>{sorted.map((x) => <li key={x.id}>{format(x)}</li>)}</ul>;
+  }
+
+  export function useSaved(url) {
+    const remote = useRemote(url);
+    return remote.data ?? null;
+  }
+`;
+
 const SOURCES = [
   { file: "/app/src/Components.tsx", code: COMPONENTS, names: ["Ticker", "Label", "Memoized", "Input", "Item"] },
   { file: "/app/src/hooks.ts", code: HOOKS, names: ["useInterval", "useDoubled"] },
+  { file: "/app/src/Owned.tsx", code: OWNED, names: ["List", "useSaved"] },
 ];
 
 /** Runs Babel with the compiler (plus `plugins`) and returns its log + output. */
@@ -116,12 +158,16 @@ function expectInstrumented(code, names) {
   for (const name of names) expect(code).toContain(`[Symbol.toStringTag]: "${name}$Heap"`);
 }
 
-describe("React Compiler compiles instrumented code", () => {
+describe.each([
+  ["without attribution", false],
+  ["with attribution", true],
+])("React Compiler compiles instrumented code (%s)", (_mode, attribution) => {
   it("baseline: the compiler compiles every component and hook in the fixtures", () => {
     // Guards the test itself: if the fixtures stopped being compilable, every
     // comparison below would pass vacuously.
     expect(baseline(SOURCES[0])).toBe(5);
     expect(baseline(SOURCES[1])).toBe(2);
+    expect(baseline(SOURCES[2])).toBe(2);
   });
 
   describe.each([
@@ -130,7 +176,7 @@ describe("React Compiler compiles instrumented code", () => {
   ])("%s (Vite plugin / Next.js wrapper order)", (_label, engine) => {
     const run = engine === "oxc" ? itOxc : it;
     run.each(SOURCES.map((s) => [s.file, s]))("%s", async (_file, source) => {
-      const pre = await createEngine({ engine, silent: true }).transform(
+      const pre = await createEngine({ engine, silent: true, attribution }).transform(
         source.code,
         source.file,
       );
@@ -149,7 +195,7 @@ describe("React Compiler compiles instrumented code", () => {
   ])("same Babel pass, %s", (_label, where) => {
     it.each(SOURCES.map((s) => [s.file, s]))("%s", (_file, source) => {
       const { out, successes, problems } = compile(source.code, source.file, {
-        [where]: [[heapPlugin, {}]],
+        [where]: [[heapPlugin, { attribution }]],
       });
       expectInstrumented(out, source.names);
       expect(problems).toEqual([]);

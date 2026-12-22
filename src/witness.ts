@@ -42,7 +42,6 @@
 // lower bound: seasoning can only take longer.
 
 import { _config } from "./config.js";
-import { live } from "./store.js";
 import { createRegistry } from "./support.js";
 import type { LiveEntry, Witness } from "./types.js";
 
@@ -115,7 +114,7 @@ export function noteGc(): void {
     if (witness) {
       const now = Date.now();
       waiting.forEach((entry) => {
-        if (live.has(entry) && isOverAge(entry, now)) entry.witness = witness;
+        if (isOverAge(entry, now)) entry.witness = witness;
       });
       waiting.clear();
     }

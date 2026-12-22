@@ -1,8 +1,9 @@
 import { defineConfig, devices } from "@playwright/test";
 
-// The fixture dev server port. strictPort in the fixture config makes a clash
-// fail loudly rather than silently drifting to another port.
-const PORT = Number(process.env.PORT) || 5173;
+// The fixture dev server port. Not Vite's default (5173): any Vite app being
+// worked on has that one. strictPort in the fixture config makes a clash fail
+// loudly rather than silently drifting to another port.
+const PORT = Number(process.env.PORT) || 5273;
 
 /** Chromium launch options shared by both projects, plus `extra` args. */
 function launchOptions(extra: string[]) {
@@ -62,7 +63,10 @@ export default defineConfig({
       ? `npm --prefix fixture run build && npm --prefix fixture run preview -- --port ${PORT} --strictPort`
       : `npm --prefix fixture run dev -- --port ${PORT} --strictPort`,
     url: `http://localhost:${PORT}`,
-    reuseExistingServer: !process.env.CI,
+    // Never test whatever else answers on PORT: it may be another app, or this
+    // one with another combo's React and engine. Playwright then says that the
+    // port is taken (set PORT to use another).
+    reuseExistingServer: false,
     timeout: 120_000,
     stdout: "pipe",
     stderr: "pipe",

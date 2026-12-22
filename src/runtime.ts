@@ -22,6 +22,7 @@
 //   - witness.ts      : proof a major collection ran since an instance went stale
 //   - sweep.ts        : sweep / report / forceGc
 //   - support.ts      : WeakRef / FinalizationRegistry feature detection
+//   - extension.ts    : where attribution (development only) plugs in
 //
 // This file is the public entry: it assembles the api, installs it on window,
 // and runs the sweep loop.
@@ -33,15 +34,23 @@ import {
   onSweepIntervalChange,
   setPluginOptions,
 } from "./config.js";
+import { extension } from "./extension.js";
 import { markMounted, markUnmounted, track } from "./lifecycle.js";
 import { forceGc, report, sweep } from "./sweep.js";
 import { subscribe } from "./subscribers.js";
 import { supported } from "./support.js";
-import type { HeapTrackerOptions } from "./types.js";
+import type { HeapTrackerOptions, TrackerApi } from "./types.js";
 
-export type { LeakEvent, LeakListener, HeapTrackerOptions } from "./types.js";
+export type {
+  HeapTrackerOptions,
+  LeakEvent,
+  LeakListener,
+  RegistrationKind,
+  RegistrationRow,
+  Retainer,
+} from "./types.js";
 
-const api = {
+const api: TrackerApi = {
   track,
   markMounted,
   markUnmounted,
@@ -51,19 +60,21 @@ const api = {
   configure,
   getOptions,
   subscribe,
-  /** @internal Called by code the Babel plugin injects; see config.ts. */
+  registrations: () => extension.current?.registrations() ?? [],
   setPluginOptions,
 };
 
 declare global {
   interface Window {
-    __heapTracker?: typeof api;
+    __heapTracker?: TrackerApi;
     /**
      * Set before the runtime loads to configure it without a code import-order
      * step. Overrides the runtime options passed to the build plugin;
      * `configure()` overrides it. Read once, when the runtime loads.
      */
     __heapTrackerOptions?: Partial<HeapTrackerOptions>;
+    /** @internal Whether `sampleRate` picked this page load. */
+    __heapTrackerSampled?: boolean;
     /** @internal Set by code the standalone Babel plugin injects; see config.ts. */
     __heapTrackerPluginOptions?: Partial<HeapTrackerOptions>;
   }
@@ -95,6 +106,7 @@ function restartSweepLoop(): void {
 }
 
 function install(): void {
+  extension.current?.install(api);
   window.__heapTracker = api;
 
   // `configure({ sweepIntervalMs: ... })` needs to restart the loop with the
@@ -115,11 +127,21 @@ function install(): void {
 // live tracker with a fresh, empty-state one or start a second sweep loop — the
 // injected markers all call the original `window.__heapTracker`, so we keep it.
 //
-// Without WeakRef / FinalizationRegistry, install nothing: the injected code
-// does nothing when `window.__heapTracker` is missing.
+// Without WeakRef / FinalizationRegistry, or in a page load that `sampleRate`
+// leaves out, install nothing: the injected code does nothing when
+// `window.__heapTracker` is missing.
 if (typeof window !== "undefined" && !window.__heapTracker) {
-  if (supported) install();
-  else if (_config.logging) {
+  if (supported) {
+    // Decided here rather than by whether the app loads the runtime, so that it
+    // can load it first thing, before the first screen, in either case. Once per
+    // page: a second copy of this module must not draw again.
+    window.__heapTrackerSampled ??= Math.random() < _config.sampleRate;
+    if (window.__heapTrackerSampled) install();
+    // The injected code keeps asking for the tracker. Browsers take several times
+    // as long to find that `window` lacks a property (it might name a frame or an
+    // element) as to read one that is undefined.
+    else window.__heapTracker = undefined;
+  } else if (_config.logging) {
     // eslint-disable-next-line no-console
     console.info(
       "[heap-leak] tracker not installed: this browser lacks WeakRef or FinalizationRegistry.",

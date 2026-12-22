@@ -73,6 +73,7 @@ describe("option layers", () => {
       suspectThreshold: 2, // plugin
       sweepIntervalMs: 2000, // default
       warnCooldownMs: 0, // plugin
+      sampleRate: 1, // default
     });
     config.configure({ suspectThreshold: 3 });
     expect(config.getOptions().suspectThreshold).toBe(3);

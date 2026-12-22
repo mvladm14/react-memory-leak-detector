@@ -5,8 +5,11 @@ const COMBO = process.env.NEXT_COMBO || "next (unknown combo)";
 // Whether a component with no "use client" directive is instrumented when a
 // Client Component renders it (false only for Next 15's Turbopack fallback).
 const SHARED_INSTRUMENTED = process.env.NEXT_SHARED_INSTRUMENTED !== "0";
+// In development, and in production builds that opted in to it.
+const ATTRIBUTION = !COMBO.endsWith(":production");
 
-type LeakEvent = { component: string; stale: number; live: number };
+type Registration = { owner: string; kind: string; count?: number };
+type LeakEvent = { component: string; stale: number; live: number; retainers?: Registration[] };
 type ReportRow = { component: string; live: number; stale: number };
 declare global {
   interface Window {
@@ -15,6 +18,7 @@ declare global {
       forceGc(): void;
       subscribe(fn: (e: LeakEvent) => void): () => void;
       getOptions(): Record<string, unknown>;
+      registrations(): Registration[];
     };
     __heapTrackerOptions?: Record<string, unknown>;
     __e2e?: { events: LeakEvent[] };
@@ -82,14 +86,37 @@ async function mountThenUnmount(page: Page, toggle: string, testId: string) {
   await expect(page.getByTestId(testId)).toHaveCount(0);
 }
 
+/**
+ * The runtime loaded before the first screen's effects ran: what they
+ * registered is in the ledger. None of it without attribution.
+ */
+async function expectFirstScreenSeen(page: Page) {
+  await expect(page.getByTestId("first-screen")).toBeVisible();
+  const expected = ATTRIBUTION ? ["FirstScreen setInterval"] : [];
+  await expect
+    .poll(
+      () =>
+        page.evaluate(() =>
+          window.__heapTracker!.registrations().map((r) => `${r.owner} ${r.kind}`),
+        ),
+      { message: `the first screen's registrations (${COMBO})` },
+    )
+    .toEqual(expected);
+}
+
 async function expectLeakFlagged(page: Page, warnings: string[]) {
   await mountThenUnmount(page, "toggle-leaky", "leaky");
-  let flagged = false;
-  for (let i = 0; i < 15 && !flagged; i++) {
+  let leak: LeakEvent | undefined;
+  for (let i = 0; i < 15 && !leak; i++) {
     const { events } = await collect(page, 3);
-    flagged = events.some((e) => e.component === "LeakyTimer");
+    leak = events.find((e) => e.component === "LeakyTimer");
   }
-  expect(flagged, `LeakyTimer should be flagged as leaked (${COMBO})`).toBe(true);
+  expect(leak, `LeakyTimer should be flagged as leaked (${COMBO})`).toBeDefined();
+  // Twice under the App Router: StrictMode runs the effect twice.
+  expect(
+    leak!.retainers?.map((r) => `${r.owner} ${r.kind}`),
+    `the leak names its cause, with attribution (${COMBO})`,
+  ).toEqual(ATTRIBUTION ? ["LeakyTimer setInterval"] : undefined);
   expect(
     warnings.some((w) => w.includes("Suspected leak") && w.includes("LeakyTimer")),
     `expected a console leak warning for LeakyTimer (${COMBO})`,
@@ -128,6 +155,7 @@ test.describe(`Next.js integration: ${COMBO}`, () => {
       sweepIntervalMs: 3_600_000,
     });
 
+    await expectFirstScreenSeen(page);
     await expectLeakFlagged(page, warnings);
     await expectNoFalsePositive(page);
     expect(errors, `no page errors (${COMBO})`).toEqual([]);
@@ -161,6 +189,7 @@ test.describe(`Next.js integration: ${COMBO}`, () => {
     const errors = recordErrors(page);
     const warnings = recordWarnings(page);
     await open(page, "/legacy");
+    await expectFirstScreenSeen(page);
     await expectLeakFlagged(page, warnings);
     await expectNoFalsePositive(page);
     expect(errors, `no page errors (${COMBO})`).toEqual([]);

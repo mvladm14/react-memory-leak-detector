@@ -10,12 +10,31 @@
 // `awaitingGc`: it may simply not have been collected yet. See witness.ts.
 
 import { _config } from "./config.js";
+import { extension } from "./extension.js";
 import { getStats, live } from "./store.js";
-import { emitLeak, hasListeners } from "./subscribers.js";
-import type { ReportRow } from "./types.js";
+import {
+  emitLeak,
+  emitStillRunning,
+  hasListeners,
+  isNews,
+  type Told,
+} from "./subscribers.js";
+import type { LiveEntry, ReportRow, Retainer } from "./types.js";
 import { isOverAge, survivedGc, syncWitness } from "./witness.js";
 
-type Bucket = { live: number; stale: number; awaitingGc: number };
+type Bucket = {
+  live: number;
+  stale: number;
+  awaitingGc: number;
+  staleEntries: LiveEntry[];
+};
+
+const emptyBucket = (): Bucket => ({
+  live: 0,
+  stale: 0,
+  awaitingGc: 0,
+  staleEntries: [],
+});
 
 function bucketLiveEntries(): Map<string, Bucket> {
   const now = Date.now();
@@ -29,16 +48,60 @@ function bucketLiveEntries(): Map<string, Bucket> {
     syncWitness(entry, now);
     let bucket = perName.get(entry.componentName);
     if (!bucket) {
-      bucket = { live: 0, stale: 0, awaitingGc: 0 };
+      bucket = emptyBucket();
       perName.set(entry.componentName, bucket);
     }
     bucket.live += 1;
     if (!isOverAge(entry, now)) return;
-    if (survivedGc(entry)) bucket.stale += 1;
-    else bucket.awaitingGc += 1;
+    if (survivedGc(entry)) {
+      bucket.stale += 1;
+      bucket.staleEntries.push(entry);
+    } else bucket.awaitingGc += 1;
   });
 
   return perName;
+}
+
+/** `{ retainers }` with attribution, nothing without. */
+function retainersOf(bucket: Bucket): { retainers?: Retainer[] } {
+  return extension.current
+    ? { retainers: extension.current.retainersOf(bucket.staleEntries) }
+    : {};
+}
+
+/** `setInterval ×2 (Card › useTick)` */
+function label({ kind, detail, count, owner }: Retainer): string {
+  return `${kind}${detail ? ` ${detail}` : ""}${count > 1 ? ` ×${count}` : ""} (${owner})`;
+}
+
+/** What the console has been told of; see subscribers.ts. */
+const toldConsole: Told = new Map();
+
+/** Report registrations that outlived their component. */
+function sweepStillRunning(now: number, perName: Map<string, Bucket>): void {
+  extension.current?.orphans(now).forEach((found, component) => {
+    const running = found.filter((r) => r.count >= _config.suspectThreshold);
+    if (running.length === 0) return;
+    if (_config.logging && isNews(toldConsole, running)) {
+      // eslint-disable-next-line no-console
+      console.warn(
+        `[heap-leak] Still running after unmount: ${component} — ${running.map(label).join(", ")}. The component unmounted >${_config.leakAgeMs / 1000}s ago and was freed, but nothing stopped this`,
+      );
+    }
+    const bucket = perName.get(component);
+    emitStillRunning(
+      {
+        type: "still-running",
+        component,
+        stale: bucket?.stale ?? 0,
+        live: bucket?.live ?? 0,
+        leakAgeMs: _config.leakAgeMs,
+        at: now,
+        stillRunning: running,
+      },
+      running,
+    );
+  });
 }
 
 export function sweep(): void {
@@ -50,31 +113,42 @@ export function sweep(): void {
     const cooldownPassed = now - s.lastWarnedAt > _config.warnCooldownMs;
     if (bucket.stale >= _config.suspectThreshold && cooldownPassed) {
       s.lastWarnedAt = now;
+      const attribution = retainersOf(bucket);
       if (_config.logging) {
+        const suspects = attribution.retainers?.map(label).join(", ");
         // eslint-disable-next-line no-console
         console.warn(
-          `[heap-leak] Suspected leak: ${name} — ${bucket.stale} instance(s) unmounted >${_config.leakAgeMs / 1000}s ago still retained after garbage collection (live ${bucket.live} total)`,
+          `[heap-leak] Suspected leak: ${name} — ${bucket.stale} instance(s) unmounted >${_config.leakAgeMs / 1000}s ago still retained after garbage collection (live ${bucket.live} total)${suspects ? `. Still active: ${suspects}` : ""}`,
         );
       }
       if (hasListeners()) {
         emitLeak({
+          type: "leak",
           component: name,
           stale: bucket.stale,
           live: bucket.live,
           leakAgeMs: _config.leakAgeMs,
           at: now,
+          ...attribution,
         });
       }
     }
   });
+
+  sweepStillRunning(now, perName);
 }
 
 export function report(): ReportRow[] {
   const now = Date.now();
   const perName = bucketLiveEntries();
+  const running = extension.current?.orphans(now) ?? new Map<string, Retainer[]>();
   const rows: ReportRow[] = [];
 
-  perName.forEach((bucket, name) => {
+  // A component that left something running is listed even if none of its
+  // instances is in memory any more.
+  new Set([...perName.keys(), ...running.keys()]).forEach((name) => {
+    const bucket = perName.get(name) ?? emptyBucket();
+    const stillRunning = running.get(name);
     const s = getStats(name);
     rows.push({
       component: name,
@@ -82,14 +156,27 @@ export function report(): ReportRow[] {
       stale: bucket.stale,
       awaitingGc: bucket.awaitingGc,
       lastRenderSecsAgo: Number(((now - s.lastRegisteredAt) / 1000).toFixed(1)),
+      ...retainersOf(bucket),
+      ...(stillRunning ? { stillRunning } : null),
     });
   });
 
-  rows.sort((a, b) => b.stale - a.stale || b.live - a.live);
+  rows.sort(
+    (a, b) =>
+      b.stale - a.stale ||
+      (b.stillRunning?.length ?? 0) - (a.stillRunning?.length ?? 0) ||
+      b.live - a.live,
+  );
 
   if (_config.logging) {
     // eslint-disable-next-line no-console
-    console.table(rows);
+    console.table(
+      rows.map(({ retainers, stillRunning, ...row }) => ({
+        ...row,
+        ...(retainers ? { retainers: retainers.map(label).join(", ") } : null),
+        ...(stillRunning ? { stillRunning: stillRunning.map(label).join(", ") } : null),
+      })),
+    );
   }
   return rows;
 }

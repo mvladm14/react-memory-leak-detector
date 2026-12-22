@@ -6,7 +6,7 @@
 // return value — you only ever use this with Vite.
 
 import type { Plugin } from "vite";
-import type { HeapMarkersOptions } from "./babel-plugin";
+import type { HeapMarkersOptions, ProductionOptions } from "./babel-plugin";
 
 /**
  * Vite plugin that tags every React component/hook with a heap marker + a
@@ -44,15 +44,17 @@ declare namespace heapMarkersVite {
     /**
      * Also instrument production builds (`vite build`), to detect leaks in real
      * traffic. The injected markers survive minification. Load the runtime in
-     * production too for anything to be reported.
+     * production too for anything to be reported. An object opts in as well, and
+     * sets options for production builds: `{ attribution: true, sampleRate: 0.1 }`.
      * @default false
      */
-    production?: boolean;
+    production?: boolean | ProductionOptions;
     /**
-     * Vite `apply` — when the plugin runs. Defaults to `"serve"` (dev server
-     * only), so markers are stripped from production builds; with
-     * `production: true`, both. An explicit value overrides `production`.
-     * @default "serve"
+     * Vite `apply` — when the plugin runs. By default it runs in both the dev
+     * server and builds, but without `production: true` all it does in a build
+     * is replace the runtime with an empty module. An explicit value overrides
+     * `production`, and that.
+     * @default undefined
      */
     apply?: Plugin["apply"];
     /**
@@ -74,7 +76,7 @@ declare namespace heapMarkersVite {
     parserPlugins?: Array<string | [string, Record<string, unknown>]>;
   }
 
-  export type { HeapMarkersOptions };
+  export type { HeapMarkersOptions, ProductionOptions };
 }
 
 export = heapMarkersVite;

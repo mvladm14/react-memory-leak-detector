@@ -21,7 +21,10 @@ const nextConfig = {
 // an automatic sweep. run.mjs sets NEXT_PUBLIC_HEAP_PRODUCTION for the
 // production combos, which instrument `next build` and load the runtime there.
 export default withHeapMarkers(nextConfig, {
-  production: Boolean(process.env.NEXT_PUBLIC_HEAP_PRODUCTION),
+  production:
+    process.env.NEXT_PUBLIC_HEAP_PRODUCTION === "attribution"
+      ? { attribution: true }
+      : Boolean(process.env.NEXT_PUBLIC_HEAP_PRODUCTION),
   leakAgeMs: 0,
   warnCooldownMs: 0,
   sweepIntervalMs: 3_600_000,

@@ -45,8 +45,10 @@
  * - Custom hooks (any file):        function useMyHook() { ... }
  * - Custom hooks (arrow):           const useMyHook = () => { ... }
  *
- * Components: only .tsx/.jsx files, PascalCase names, must contain JSX.
- * Hooks: any .ts/.tsx/.js/.jsx file, use* prefix, no JSX required.
+ * Components: PascalCase names, and proof: JSX in a .tsx/.jsx file, or a hook
+ * call in the component's own code (it may render nothing). The exact rule is
+ * `isComponentFunction` in lib/predicates.js.
+ * Hooks: use* prefix, in any .ts/.tsx/.js/.jsx file that imports react.
  *
  * Strategy:
  * Instead of using a nested bodyPath.traverse() (which can silently fail in
@@ -85,6 +87,12 @@
  *                              server components can't call useEffect, so
  *                              injecting it would crash at module-load time.
  *                              Default: false.
+ *   attribution              — Record which component or hook registered each
+ *                              timer, listener, promise and observer, so a
+ *                              leak is reported with its likely cause. Changes
+ *                              the injected code: see lib/owner-source.js.
+ *                              Default: true in Babel's "development"
+ *                              environment, false in any other.
  *   logging, leakAgeMs, suspectThreshold, sweepIntervalMs, warnCooldownMs
  *                            — Runtime options (see README). Those that differ
  *                              from the defaults are injected into instrumented
@@ -92,19 +100,23 @@
  *                              `window.__heapTrackerOptions` and `configure()`
  *                              override them.
  *
- * Components additionally require a .jsx/.tsx extension and a JSX element in
- * the body — that's structural, not a config option.
+ * Components additionally require JSX or a hook call in the body — that's
+ * structural, not a config option.
  */
 const {
   isPascalCase,
   isCustomHook,
+  isHookCallee,
+  isComponentFunction,
   isExcludedName: isExcludedNameShared,
   isReactFile: isReactFileShared,
   isJSOrTSFile: isJSOrTSFileShared,
 } = require("./lib/predicates");
 const { runtimeOptionsOf } = require("./lib/runtime-options");
+const { HELPERS, isMemoFactory } = require("./lib/owner-source");
 
-module.exports = function babelPluginHeapMarkers({ types: t, template }, options = {}) {
+module.exports = function babelPluginHeapMarkers(api, options = {}) {
+  const { types: t, template } = api;
   const {
     include = /\.[tj]sx?$/,
     excludeNames = [],
@@ -114,6 +126,9 @@ module.exports = function babelPluginHeapMarkers({ types: t, template }, options
     // Internal: off for the Vite plugin and the Next.js wrapper, which deliver
     // the runtime options themselves (lib/runtime-options.js).
     injectRuntimeOptions = true,
+    // Development only. The Vite plugin and the Next.js wrapper say so
+    // themselves; here it is Babel's environment (BABEL_ENV, then NODE_ENV).
+    attribution = typeof api.env === "function" && api.env("development"),
   } = options;
 
   // Track function nodes that ARE components or hooks (don't inject _heap_ && 0 into them)
@@ -189,6 +204,38 @@ module.exports = function babelPluginHeapMarkers({ types: t, template }, options
     });
     return found;
   }
+
+  /** True if the function calls a hook itself, not in a function inside it. */
+  function callsHook(fnPath, namesFromReact) {
+    const isHookCall = (node) =>
+      t.isCallExpression(node) && isHookCallee(node.callee, namesFromReact);
+    const body = fnPath.get("body");
+    // `traverse` visits what is inside a node, not the node: `() => useThing()`.
+    if (isHookCall(body.node)) return true;
+    if (body.isFunction()) return false;
+    let found = false;
+    body.traverse({
+      Function(path) {
+        path.skip();
+      },
+      CallExpression(path) {
+        if (!isHookCall(path.node)) return;
+        found = true;
+        path.stop();
+      },
+    });
+    return found;
+  }
+
+  /** Whether a function with a component's name is one (lib/predicates.js). */
+  const isComponent = (fnPath, state) =>
+    isJSOrTSFile(state.filename) &&
+    isComponentFunction({
+      reactFile: isReactFile(state.filename),
+      importsReact: state.fileImportsReact,
+      containsJSX: () => containsJSX(fnPath),
+      callsHook: () => callsHook(fnPath, state.namesFromReact),
+    });
 
   /**
    * Resolves the inner function path from a variable initializer.
@@ -382,6 +429,7 @@ module.exports = function babelPluginHeapMarkers({ types: t, template }, options
    * literal survives minification.
    */
   function injectMarkerVariable(bodyPath, componentName, state) {
+    if (attribution) bracketHookCalls(bodyPath, state);
     // Signal to wrappers (e.g. the Vite plugin) that this file was actually
     // instrumented, so they can skip re-emitting untouched files.
     // eslint-disable-next-line no-param-reassign
@@ -454,6 +502,140 @@ module.exports = function babelPluginHeapMarkers({ types: t, template }, options
     markerBlocks.add(bodyPath.node);
   }
 
+  /** `_heap_*(args)` */
+  const helper = (name, ...args) =>
+    t.callExpression(
+      t.identifier(`__heap_${name}`),
+      args.map((a) => (typeof a === "string" ? t.identifier(a) : a))
+    );
+
+  /**
+   * The paths matching `types` in a function's own code, i.e. not in functions
+   * nested in it. Innermost first, so replacing one keeps the next one valid.
+   */
+  function ownNodes(bodyPath, types) {
+    const found = [];
+    const collect = (path) => {
+      found.push(path);
+    };
+    const visitor = { Function: (path) => path.skip() };
+    types.forEach((type) => {
+      visitor[type] = collect;
+    });
+    bodyPath.traverse(visitor);
+    return found.reverse();
+  }
+
+  /** A function returning the marker's ref: what the helpers take. */
+  const markerRef = () => {
+    const ref = t.arrowFunctionExpression([], t.identifier("_heap_"));
+    syntheticClosures.add(ref);
+    return ref;
+  };
+
+  /** Brackets a component's custom-hook calls (lib/owner-source.js). */
+  function bracketHookCalls(bodyPath, state) {
+    ownNodes(bodyPath, ["CallExpression"]).forEach((callPath) => {
+      const { callee } = callPath.node;
+      if (
+        t.isIdentifier(callee) &&
+        isCustomHook(callee.name) &&
+        // Hooks React ships aren't instrumented: nothing needs their caller.
+        !state.namesFromReact.has(callee.name)
+      ) {
+        callPath.replaceWith(
+          helper("hooked", helper("hook", markerRef()), callPath.node)
+        );
+      }
+    });
+  }
+
+  /** Whether a `var` in the function's own scope is named like a parameter. */
+  function redeclaresParam(fnPath) {
+    const params = new Set(
+      fnPath.node.params.flatMap((p) => Object.keys(t.getBindingIdentifiers(p)))
+    );
+    return (
+      params.size > 0 &&
+      ownNodes(fnPath.get("body"), ["VariableDeclaration"]).some(
+        ({ node }) =>
+          node.kind === "var" &&
+          Object.keys(t.getBindingIdentifiers(node)).some((n) => params.has(n))
+      )
+    );
+  }
+
+  /** Whether a closure can run as its component; see lib/owner-source.js. */
+  function canOwn(fnPath) {
+    const { node } = fnPath;
+    if (node.generator || fnPath.isClassMethod()) return false;
+    if (isMemoFactory(node, fnPath.parent)) return false;
+    if (node.body.directives && node.body.directives.length > 0) return false;
+    return node.async || !redeclaresParam(fnPath);
+  }
+
+  /** Makes a nested closure run as its component (lib/owner-source.js). */
+  function injectOwner(fnPath) {
+    const { node } = fnPath;
+    capturedClosures.add(node);
+
+    if (!node.async) {
+      const inner = t.arrowFunctionExpression([], node.body);
+      syntheticClosures.add(inner);
+      const call = helper("run", markerRef(), inner);
+      const keepsExpression =
+        fnPath.isArrowFunctionExpression() && !t.isBlockStatement(node.body);
+      fnPath
+        .get("body")
+        .replaceWith(
+          keepsExpression ? call : t.blockStatement([t.returnStatement(call)])
+        );
+      // The bodies too, so a function another plugin makes out of this one
+      // isn't wrapped again. (Never an expression: it may be a closure itself.)
+      [node.body, inner.body].forEach((body) => {
+        if (t.isBlockStatement(body)) capturedClosures.add(body);
+      });
+      return;
+    }
+
+    const returnsExpression = !t.isBlockStatement(node.body);
+    const bodyPath = ensureBlockBody(fnPath);
+    capturedClosures.add(bodyPath.node);
+    const frame = "_heap_f_";
+    ownNodes(bodyPath, [
+      "AwaitExpression",
+      "ReturnStatement",
+      "TryStatement",
+    ]).forEach((path) => {
+      if (path.isAwaitExpression()) {
+        const awaited = t.awaitExpression(
+          helper("pause", frame, path.node.argument)
+        );
+        path.replaceWith(helper("resume", frame, awaited));
+      } else if (path.isReturnStatement()) {
+        const { argument } = path.node;
+        path
+          .get("argument")
+          .replaceWith(helper("leave", frame, ...(argument ? [argument] : [])));
+      } else {
+        // A rejected `await` skips its `resume`.
+        const { handler, finalizer } = path.node;
+        [handler && handler.body, finalizer].forEach((block) => {
+          if (block) block.body.unshift(t.expressionStatement(helper("resume", frame)));
+        });
+      }
+    });
+    bodyPath.unshiftContainer(
+      "body",
+      t.variableDeclaration("const", [
+        t.variableDeclarator(t.identifier(frame), helper("enter", markerRef())),
+      ])
+    );
+    if (!returnsExpression) {
+      bodyPath.pushContainer("body", t.expressionStatement(helper("leave", frame)));
+    }
+  }
+
   /**
    * Injects `_heap_ && 0` at the top of a nested closure's body.
    * Handles both block-body and expression-body arrows.
@@ -463,6 +645,10 @@ module.exports = function babelPluginHeapMarkers({ types: t, template }, options
    * `_heap_ && 0` is a no-op at runtime but esbuild preserves it.
    */
   function injectVoidHeap(fnPath) {
+    if (attribution && canOwn(fnPath)) {
+      injectOwner(fnPath);
+      return;
+    }
     const captureExpr = t.expressionStatement(
       t.logicalExpression("&&", t.identifier("_heap_"), t.numericLiteral(0))
     );
@@ -524,7 +710,7 @@ module.exports = function babelPluginHeapMarkers({ types: t, template }, options
     return !(declIndex !== -1 && stmtIndex !== -1 && stmtIndex < declIndex);
   }
 
-  return {
+  const plugin = {
     name: "babel-plugin-heap-markers",
     visitor: {
       // ─── Phase 0: Per-file setup and (on exit) import management ───
@@ -539,6 +725,11 @@ module.exports = function babelPluginHeapMarkers({ types: t, template }, options
           );
           state.needsHeapUseEffectImport = false;
           state.needsHeapUseRefImport = false;
+          state.namesFromReact = new Set(
+            programPath.node.body
+              .filter((n) => t.isImportDeclaration(n) && n.source.value === "react")
+              .flatMap((n) => n.specifiers.map((s) => s.local.name))
+          );
 
           // When skipServerComponents is on, instrument only files that have
           // a top-level "use client" directive. Server components can't call
@@ -576,6 +767,10 @@ module.exports = function babelPluginHeapMarkers({ types: t, template }, options
                   `}`
               )
             );
+          }
+
+          if (attribution && state.needsHeapUseRefImport) {
+            programPath.pushContainer("body", template.statements.ast(HELPERS));
           }
 
           const specifiers = [];
@@ -634,32 +829,19 @@ module.exports = function babelPluginHeapMarkers({ types: t, template }, options
         if (instrumentedFunctions.has(fnPath.node)) return;
 
         // ─── Phase 1: is this declaration itself a component or hook? ───
-        // The injected marker uses useRef + useEffect, so files that don't
-        // import React can't be instrumented. Also filters out `use*`-named
-        // utilities in non-React files that aren't actually hooks.
-        if (state.fileImportsReact) {
-          const name = fnPath.node.id?.name;
-          if (name && !isExcludedName(name)) {
-            // Custom hooks: any .ts/.tsx/.js/.jsx file, use* prefix
-            if (
-              trackHooks &&
-              isCustomHook(name) &&
-              isJSOrTSFile(state.filename)
-            ) {
-              instrumentedFunctions.add(fnPath.node);
-              injectMarkerVariable(fnPath.get("body"), name, state);
-              return;
-            }
-            // Components: .tsx/.jsx only, PascalCase, must contain JSX
-            if (
-              isReactFile(state.filename) &&
-              isPascalCase(name) &&
-              containsJSX(fnPath)
-            ) {
-              instrumentedFunctions.add(fnPath.node);
-              injectMarkerVariable(fnPath.get("body"), name, state);
-              return;
-            }
+        const name = fnPath.node.id?.name;
+        if (name && !isExcludedName(name)) {
+          // Custom hooks: any .ts/.tsx/.js/.jsx file, use* prefix. Files that
+          // don't import React may have `use*` utilities that aren't hooks.
+          const isHook =
+            trackHooks &&
+            state.fileImportsReact &&
+            isCustomHook(name) &&
+            isJSOrTSFile(state.filename);
+          if (isHook || (isPascalCase(name) && isComponent(fnPath, state))) {
+            instrumentedFunctions.add(fnPath.node);
+            injectMarkerVariable(fnPath.get("body"), name, state);
+            return;
           }
         }
 
@@ -681,18 +863,14 @@ module.exports = function babelPluginHeapMarkers({ types: t, template }, options
       // Handle: const useMyHook = () => { ... }
       VariableDeclarator(varPath, state) {
         if (state.skipFile) return;
-        if (!state.fileImportsReact) return;
         const name = varPath.node.id?.name;
         if (!name) return;
         if (isExcludedName(name)) return;
 
         const isHook = isCustomHook(name) && trackHooks;
-        const isComponent = isPascalCase(name);
-        if (!isHook && !isComponent) return;
-
-        // Hooks can be in any JS/TS file; components only in JSX/TSX
+        if (!isHook && !isPascalCase(name)) return;
+        if (isHook && !state.fileImportsReact) return;
         if (isHook && !isJSOrTSFile(state.filename)) return;
-        if (!isHook && !isReactFile(state.filename)) return;
 
         const init = varPath.get("init");
         // For hooks, the init can be a direct arrow/function (no memo/forwardRef wrapper)
@@ -707,8 +885,8 @@ module.exports = function babelPluginHeapMarkers({ types: t, template }, options
         }
         if (!fnPath) return;
 
-        // Only components need JSX check; hooks don't
-        if (!isHook && !containsJSX(fnPath)) return;
+        // A hook is one by its name; a component needs more than that.
+        if (!isHook && !isComponent(fnPath, state)) return;
 
         // Phase 1 can be re-run on the same node when another plugin replaces
         // an ancestor in the same pass; never inject the marker twice.
@@ -759,4 +937,20 @@ module.exports = function babelPluginHeapMarkers({ types: t, template }, options
       },
     },
   };
+  if (!attribution) return plugin;
+
+  // With attribution, instrument the whole file in a pass of its own, before
+  // other plugins get to the closures. They replace functions with new ones
+  // (an async function with a state machine, for old targets), which would be
+  // wrapped again. Capturing the marker twice is harmless; that isn't.
+  // The React Compiler, if listed after this plugin, also needs to see where
+  // `__heap_useRef` comes from: imports and scopes have to be complete.
+  const { Program, ...instrument } = plugin.visitor;
+  const enter = (programPath, state) => {
+    Program.enter(programPath, state);
+    programPath.traverse(instrument, state);
+    Program.exit(programPath, state);
+    programPath.scope.crawl();
+  };
+  return { ...plugin, visitor: { Program: { enter } } };
 };

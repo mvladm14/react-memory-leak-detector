@@ -43,7 +43,12 @@
  */
 const path = require("path");
 const { serializeOptions } = require("./lib/next-options");
-const { OPTIONS_FILE, runtimeOptionsOf } = require("./lib/runtime-options");
+const {
+  OPTIONS_FILE,
+  RUNTIME_FILE,
+  productionOptionsOf,
+  runtimeOptionsOf,
+} = require("./lib/runtime-options");
 
 const LOADER = path.join(__dirname, "lib", "next-loader.js");
 
@@ -55,6 +60,9 @@ const TURBOPACK_GLOB = "*.{js,jsx,ts,tsx,mjs,mts,cjs,cts}";
 // The runtime's placeholder module (./lib/runtime-options.js), for webpack's
 // `test`. Must match `dist/${OPTIONS_FILE}` (tested).
 const OPTIONS_MODULE = /[\\/]dist[\\/]heap-markers-plugin-options\.js$/;
+// The runtime's entry, which the loader replaces in production builds
+// (`runtimeModuleSource` in ./lib/runtime-options.js).
+const RUNTIME_MODULE = /[\\/]dist[\\/]heap-markers-runtime(-with-attribution)?\.js$/;
 
 
 /** The app's Next.js version as [major, minor], or null if it can't be read. */
@@ -106,8 +114,10 @@ function withHeapMarkers(nextConfig = {}, options = {}) {
   }
 
   // `production` stays in the loader options: the loader checks it too.
-  const production = Boolean(options.production);
-  const deliversRuntimeOptions = runtimeOptionsOf(options) !== null;
+  const production = productionOptionsOf(options.production);
+  const deliversRuntimeOptions =
+    runtimeOptionsOf(options) !== null ||
+    runtimeOptionsOf({ ...options, ...production }) !== null;
   const loaderOptions = serializeOptions(options);
   const loader = { loader: LOADER, options: loaderOptions };
   const config = { ...nextConfig };
@@ -118,9 +128,9 @@ function withHeapMarkers(nextConfig = {}, options = {}) {
       typeof userWebpack === "function"
         ? userWebpack(webpackConfig, ctx)
         : webpackConfig;
+    result.module = result.module || {};
+    result.module.rules = result.module.rules || [];
     if (ctx && (ctx.dev || production) && !ctx.isServer) {
-      result.module = result.module || {};
-      result.module.rules = result.module.rules || [];
       result.module.rules.unshift({
         test: WEBPACK_TEST,
         exclude: NODE_MODULES,
@@ -131,6 +141,10 @@ function withHeapMarkers(nextConfig = {}, options = {}) {
       if (deliversRuntimeOptions) {
         result.module.rules.unshift({ test: OPTIONS_MODULE, use: [loader] });
       }
+    }
+    if (ctx && !ctx.dev) {
+      // For the server too: client components are rendered there as well.
+      result.module.rules.unshift({ test: RUNTIME_MODULE, use: [loader] });
     }
     return result;
   };
@@ -167,6 +181,12 @@ function withHeapMarkers(nextConfig = {}, options = {}) {
         condition: {
           all: production ? ["browser"] : ["browser", "development"],
         },
+      });
+    }
+    if (mode === "conditions") {
+      turbopack.rules = addTurbopackRule(turbopack.rules, RUNTIME_FILE, {
+        loaders: [loader],
+        condition: "production",
       });
     }
     config.turbopack = turbopack;

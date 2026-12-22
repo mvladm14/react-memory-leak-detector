@@ -15,13 +15,21 @@ import type { HeapMarkersNextOptions } from "../next";
 import withHeapMarkers from "../next";
 
 // The runtime augments `Window` and exports its option/event types.
-import type { HeapTrackerOptions, LeakEvent } from "../dist/runtime";
+import type {
+  HeapTrackerOptions,
+  LeakEvent,
+  RegistrationRow,
+  Retainer,
+} from "../dist/runtime";
+// README "Import the runtime": a plain import, before everything else.
+import "../dist/runtime";
 
 // Babel plugin options (README: `import type { HeapMarkersOptions }`).
 const babelOpts: HeapMarkersOptions = {
   include: /\.[tj]sx?$/,
   excludeNames: [/^useTranslation$/],
   trackHooks: true,
+  attribution: false,
   leakAgeMs: 10000,
 };
 void babelPluginHeapMarkers;
@@ -40,6 +48,12 @@ const viteOpts: HeapMarkersViteOptions = {
 // The Vite plugin returns a real Vite `Plugin`.
 const plugin: Plugin = heapMarkers(viteOpts);
 void plugin;
+
+// README "Production": one setup for development and production.
+void heapMarkers({ production: { attribution: true, sampleRate: 0.1, logging: false } });
+void withHeapMarkers({}, { production: { attribution: true, sampleRate: 0.1 } });
+// @ts-expect-error — not an option for production builds
+void heapMarkers({ production: { trackHooks: false } });
 
 // Next.js wrapper: options extend the Babel options; the config type flows
 // through unchanged (object form and `(phase, ctx) => config` form).
@@ -79,7 +93,21 @@ if (typeof window !== "undefined") {
   void effective;
 }
 
-// README "Import the runtime": subscribe once the dynamic import has resolved.
+// README "Finding the cause".
+window.__heapTracker?.subscribe((event) => {
+  const first: Retainer | undefined = event.retainers?.[0];
+  void `${first?.kind} ${first?.detail ?? ""} ${first?.owner} ${first?.count}`;
+});
+window.__heapTracker?.subscribe((event: LeakEvent) => {
+  if (event.type === "still-running") {
+    event.stillRunning?.forEach((r: Retainer) => void `${r.owner} ${r.kind} ${r.count}`);
+  }
+});
+void window.__heapTracker?.report().map((row) => row.stillRunning?.length);
+const ledger: RegistrationRow[] | undefined = window.__heapTracker?.registrations();
+void ledger?.map((r) => r.ownerState === "freed");
+
+// The earlier setup: subscribe once the dynamic import has resolved.
 // `window.__heapTracker` is typed optional, so the README's `?.` form is what
 // type-checks under strict TS (a bare `window.__heapTracker.subscribe` would
 // not, and would throw at runtime before the import resolves).

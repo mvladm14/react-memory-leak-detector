@@ -26,8 +26,8 @@
  * original JSX/TS source and re-emitting it untouched apart from the injected
  * markers — the React plugin does its normal transform afterward.
  *
- * Usage (dev-only by default — `apply: "serve"`, so markers are stripped from
- * production builds automatically; `production: true` instruments builds too):
+ * Usage (dev-only by default: production builds get no markers, and an empty
+ * module in place of the runtime; `production: true` instruments builds too):
  *
  *   import { defineConfig } from "vite";
  *   import react from "@vitejs/plugin-react";
@@ -48,9 +48,13 @@
  *   include       — RegExp of files to transform.   Default: /\.[cm]?[jt]sx?$/
  *   exclude       — RegExp of files to skip.         Default: none
  *   production    — Also instrument `vite build` output. The markers survive
- *                   minification. Default: false.
+ *                   minification. `true`, or an object: `attribution: true` for
+ *                   attribution in builds too, and runtime options for builds
+ *                   (`sampleRate`, `logging`, …). Default: false.
+ *   attribution   — Record what registered each timer, listener, promise and
+ *                   observer, in the dev server. Default: true
  *   apply         — Vite `apply` ("serve"|"build"|fn). Overrides `production`.
- *                   Default: "serve" (dev), or both with `production: true`.
+ *                   Default: none; the plugin itself tells dev from build.
  *   silent        — Suppress the one-line "using <engine> engine" banner.
  *                   Default: false.
  *   parserPlugins — Extra @babel/parser plugins (Babel engine only; the Oxc
@@ -61,7 +65,10 @@ const path = require("path");
 const { createEngine } = require("./lib/engine");
 const {
   isOptionsModule,
+  isRuntimeModule,
   optionsModuleSource,
+  productionOptionsOf,
+  runtimeModuleSource,
   runtimeOptionsOf,
 } = require("./lib/runtime-options");
 
@@ -125,46 +132,95 @@ function withOrderingGuard(plugin, silent) {
 /**
  * Delivers the runtime options (logging, leakAgeMs, …) once, by replacing the
  * runtime's placeholder module with them (see ./lib/runtime-options.js).
+ * `optionsFor(command)` may be null, for "serve", "build", or both.
  */
-function withRuntimeOptions(plugin, runtimeOptions) {
-  if (!runtimeOptions) return plugin;
-  const source = optionsModuleSource(runtimeOptions);
+function withRuntimeOptions(plugin, optionsFor, currentCommand) {
+  if (!optionsFor("serve") && !optionsFor("build")) return plugin;
+  const source = () => {
+    const options = optionsFor(currentCommand());
+    return options && optionsModuleSource(options);
+  };
   return {
     ...plugin,
     // Plugins never see inside pre-bundled dependencies: serve the runtime
     // unbundled so its import of the placeholder reaches `resolveId` below.
     config() {
-      return { optimizeDeps: { exclude: [PACKAGE_NAME] } };
+      return optionsFor("serve") ? { optimizeDeps: { exclude: [PACKAGE_NAME] } } : undefined;
     },
     resolveId(id, importer) {
-      if (importer && id.startsWith(".")) {
+      if (importer && id.startsWith(".") && source()) {
         const file = path.resolve(path.dirname(importer.split("?", 1)[0]), id);
         if (isOptionsModule(file)) return VIRTUAL_OPTIONS;
       }
       return null;
     },
     load(id) {
-      return id === VIRTUAL_OPTIONS ? source : null;
+      return id === VIRTUAL_OPTIONS ? source() : null;
     },
     // Fallback, if another plugin resolved the placeholder first.
     transform(code, id) {
-      if (isOptionsModule(id)) return { code: source, map: null };
+      if (isOptionsModule(id) && source()) return { code: source(), map: null };
+      return plugin.transform.call(this, code, id);
+    },
+  };
+}
+
+/**
+ * What a build needs on top of the dev server: the runtime's entry is replaced by
+ * what the app opted in to (`runtimeModuleSource`), and unless it did, or the
+ * caller chose with `apply`, nothing is instrumented.
+ */
+function withBuild(plugin, { production, instrument, isBuild }) {
+  return {
+    ...plugin,
+    transform(code, id) {
+      if (isBuild() && isRuntimeModule(id)) {
+        return { code: runtimeModuleSource(production), map: null };
+      }
+      if (isBuild() && !instrument) return null;
       return plugin.transform.call(this, code, id);
     },
   };
 }
 
 module.exports = function heapMarkersVite(options = {}) {
-  const { production = false, ...engineOptions } = options;
+  const { production: productionOption, ...devOptions } = options;
+  const production = productionOptionsOf(productionOption);
+  let config = null;
+  const command = () => (config === null ? "serve" : config.command);
+  const isBuild = () => command() === "build";
+
   // Engine selection (explicit, or Oxc with a Babel fallback) lives in
   // ./lib/engine so the Next.js integration shares it.
-  const plugin = withRuntimeOptions(
-    createEngine(engineOptions),
-    runtimeOptionsOf(engineOptions),
+  let plugin = createEngine({
+    ...devOptions,
+    // Wherever the runtime has it too: in development, and in builds that asked.
+    attribution: () => {
+      if (isBuild()) return Boolean(production && production.attribution);
+      return options.attribution !== false && config !== null && !config.isProduction;
+    },
+  });
+  plugin = withRuntimeOptions(
+    plugin,
+    (cmd) => runtimeOptionsOf(cmd === "build" ? { ...devOptions, ...production } : devOptions),
+    command,
   );
   // A plugin without `apply` runs in dev and build. An explicit `apply` wins.
-  if (production && options.apply === undefined) delete plugin.apply;
-  return withOrderingGuard(plugin, Boolean(options.silent));
+  if (options.apply === undefined) delete plugin.apply;
+  const instrument = production !== null || options.apply !== undefined;
+  // With `apply` alone, builds keep the runtime the app loads.
+  if (production || options.apply === undefined) {
+    plugin = withBuild(plugin, { production, instrument, isBuild });
+  }
+
+  plugin = withOrderingGuard(plugin, Boolean(options.silent));
+  const { configResolved } = plugin;
+  plugin.configResolved = (resolved) => {
+    config = resolved;
+    // Nothing is instrumented in such a build, in whatever order.
+    if (instrument || !isBuild()) configResolved(resolved);
+  };
+  return plugin;
 };
 
 module.exports.default = module.exports;

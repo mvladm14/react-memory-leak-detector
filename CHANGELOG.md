@@ -7,6 +7,72 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-22
+
+### Added
+
+- **Leaks name their likely cause**, in development, and in production if you opt in. The runtime keeps a ledger
+  of every timer, animation frame, idle callback, event listener, promise,
+  `await` and observer, and which component or hook registered it
+  (`UserCard › usePolling`). The console warning, leak events and `report()` list
+  the entries the stale instances never undid, as `retainers`. Ownership follows
+  the work: through libraries, callbacks and, in your own components and hooks,
+  `await`.
+- **"Still running after unmount".** A timer, listener or observer whose callback
+  uses nothing of its component doesn't keep it in memory, so it was never
+  reported, however many piled up. It now gets a warning, a `stillRunning` row in
+  `report()`, and an event to `subscribe()`. Events have a `type`, `"leak"` or
+  `"still-running"`. A listener hears of the latter once per finding, also if it
+  subscribes after the fact.
+- **Heap snapshots list what is still active**, by owner: `UserCard$setInterval` next
+  to `UserCard$Heap`, each with its callback and a link to the source.
+- **Components that render nothing** (`return null`), or only their children, are
+  tracked. A component used to be recognized by its JSX alone, in files that
+  import react. Now calling a hook is proof enough, also without the import, which
+  the automatic JSX runtime doesn't need. This goes for production builds with
+  `production: true` too, so they may track more components than before.
+- `window.__heapTracker.registrations()` lists the ledger.
+- `attribution: false` turns it all off, in the plugin.
+- **Attribution in production, opt-in**: `production: { attribution: true }`. Without it,
+  production builds contain none of it, and nothing is patched.
+- **`sampleRate`**, the share of page loads the runtime installs itself in. It is drawn
+  by the runtime, so the app can load it first thing in every page load, where
+  sampling used to mean loading it late, after the first screen.
+- **Options for production only**: `production: { logging: false, … }`.
+- `react-memory-leak-detector/runtime-with-attribution`, for production builds that use
+  the Babel plugin without the Vite plugin or the Next.js wrapper.
+
+### Changed
+
+- **The recommended setup is a plain `import "react-memory-leak-detector/runtime"`
+  on the app's first line**, so the runtime is there before the first screen
+  renders. The Vite plugin and the Next.js wrapper replace it with an empty module
+  in production builds without `production: true`. The previous setup, a dynamic
+  `import()` behind a development check, works as before.
+- `react-memory-leak-detector/runtime` resolves to a build with attribution under
+  the `development` export condition (Vite's dev server, webpack and Next.js in
+  development), and to the runtime as it was everywhere else.
+- The Vite plugin no longer sets `apply: "serve"` by default: it also runs in
+  builds, where all it does is empty the runtime. An explicit `apply` still wins.
+
+### Internal
+
+- The e2e harness has a port of its own (5273) and never reuses a server that is
+  already there. On Vite's default port, it silently tested whatever Vite app was
+  running.
+- `src/extension.ts` is the only place the core runtime knows of attribution. The
+  rest is in `src/attribution.ts`, `owner.ts`, `ledger.ts` and `patches.ts`, and
+  `lib/owner-source.js` for the injected code, which explains why it looks the way
+  it does: the React Compiler silently skips components over most alternatives.
+- New suites: the patched functions against the native ones
+  (`attribution-transparency`, and in Chromium in the e2e suite), instrumented
+  programs against the originals (`attribution-transform`), the ledger
+  (`attribution`), and the whole pipeline with real garbage collection
+  (`attribution.gc`). New e2e spec `attribution.spec.ts`.
+- The real-GC suites have a 60 s timeout, and two that assumed a verdict after a
+  fixed number of collections now wait for it. They failed about one full run in
+  eight.
+
 ## [1.5.0] - 2026-12-09
 
 ### Added
@@ -511,7 +577,8 @@ leakAgeMs, at }` only for stale leaks (instances unmounted ≥ `leakAgeMs` ago
   `subscribers`, `sweep`) with `runtime.ts` as the entry that wires the API
   and starts the sweep loop. No change to the public surface.
 
-[Unreleased]: https://github.com/mvladm14/react-memory-leak-detector/compare/v1.5.0...HEAD
+[Unreleased]: https://github.com/mvladm14/react-memory-leak-detector/compare/v1.6.0...HEAD
+[1.6.0]: https://github.com/mvladm14/react-memory-leak-detector/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/mvladm14/react-memory-leak-detector/compare/v1.4.2...v1.5.0
 [1.4.2]: https://github.com/mvladm14/react-memory-leak-detector/compare/v1.4.1...v1.4.2
 [1.4.1]: https://github.com/mvladm14/react-memory-leak-detector/compare/v1.4.0...v1.4.1

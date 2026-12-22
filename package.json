@@ -1,6 +1,6 @@
 {
   "name": "react-memory-leak-detector",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "React memory-leak detector, dev-only by default with opt-in production builds. A Vite, Next.js or Babel plugin tags each component and hook with a named marker; a small runtime uses WeakRef + FinalizationRegistry to warn in the console, and emit events, when an unmounted component is still held in memory after a garbage collection.",
   "keywords": [
     "react",
@@ -38,12 +38,20 @@
     },
     "./runtime": {
       "types": "./dist/runtime.d.ts",
-      "default": "./dist/runtime.js"
+      "development": "./dist/heap-markers-runtime-with-attribution.js",
+      "default": "./dist/heap-markers-runtime.js"
+    },
+    "./runtime-with-attribution": {
+      "types": "./dist/runtime.d.ts",
+      "default": "./dist/heap-markers-runtime-with-attribution.js"
     }
   },
   "typesVersions": {
     "*": {
       "runtime": [
+        "./dist/runtime.d.ts"
+      ],
+      "runtime-with-attribution": [
         "./dist/runtime.d.ts"
       ]
     }

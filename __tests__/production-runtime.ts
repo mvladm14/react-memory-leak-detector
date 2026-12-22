@@ -6,9 +6,12 @@ import React from "react";
 import { loadMinifier, runEsbuild, type MinifierName } from "./minifiers";
 
 /** Install the runtime as a production app ships it: bundled, then minified. */
-export async function loadMinifiedRuntime(minifier: MinifierName = "terser"): Promise<string> {
+export async function loadMinifiedRuntime(
+  minifier: MinifierName = "terser",
+  entry = "runtime.ts",
+): Promise<string> {
   const bundle = runEsbuild([
-    path.join(__dirname, "../src/runtime.ts"),
+    path.join(__dirname, "../src", entry),
     "--bundle",
     "--format=iife",
     "--target=es2020",

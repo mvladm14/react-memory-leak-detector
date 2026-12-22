@@ -49,12 +49,13 @@ const unmount = () => timed(() => root.render(null), true);
 
 window.bench = {
   unitsPerRow: UNITS_PER_ROW,
-  async loadRuntime() {
+  /** With `sampleRate: 0`, the runtime loads and leaves this page out. */
+  async loadRuntime(sampleRate = 1) {
     // As the README's production setup: no console output; no background
     // sweeps during the timed operations (their cost is measured by sweep()).
-    window.__heapTrackerOptions = { logging: false, sweepIntervalMs: 1e9 };
+    window.__heapTrackerOptions = { logging: false, sweepIntervalMs: 1e9, sampleRate };
     await import("react-memory-leak-detector/runtime");
-    return !!window.__heapTracker;
+    return !!window.__heapTracker === (sampleRate === 1);
   },
   mount,
   update,
