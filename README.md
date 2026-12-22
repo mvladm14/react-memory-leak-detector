@@ -5,7 +5,7 @@ Spot React memory leaks while you develop — no heap snapshot needed to find ou
 
 When a component unmounts but something still holds onto it (a stray timer,
 listener, subscription, or closure), you get a **console warning** and a
-**leak event** you can forward to your own logger or Sentry. In development it
+**leak event** you can forward to your own logger or Sentry. It
 also names the likely cause: the timer, listener, promise or observer that was
 never cleaned up, and which component or hook registered it. Only components
 still in memory after a garbage collection are reported. A component that
@@ -142,7 +142,7 @@ components:
 - **awaitingGc** — unmounted more than `leakAgeMs` ago, but no garbage
   collection has run since. They may just not have been collected yet, so
   they aren't reported (yet).
-- **retainers** — in development, what the stale instances registered and never
+- **retainers** — what the stale instances registered and never
   undid (see [Finding the cause](#finding-the-cause)).
 
 Prefer to handle leaks yourself — a debug overlay, your logger, Sentry? Subscribe:
@@ -204,7 +204,7 @@ Something may keep it on purpose (a cache), or React may (see
 
 ### What is still active
 
-In development, the runtime keeps a ledger of every timer, animation frame,
+The runtime keeps a ledger of every timer, animation frame,
 event listener, promise, `await` and observer, with the component or hook that
 registered it. A leak is reported with the entries its instances never undid:
 
@@ -274,15 +274,16 @@ a row with `stillRunning`, even if no instance of it is in memory.
 - **Library components mounted inside `flushSync`** by your event handler count
   as the component the handler belongs to.
 
-To do this, the plugin makes every closure in a component run through a small
-helper in development, and the runtime patches the browser's registration
+All of this is on in development, and in production if you [opt in](#production). To
+do it, the plugin makes every closure in a component run through a small
+helper, and the runtime patches the browser's registration
 functions (`setTimeout`, `addEventListener`, `Promise.prototype.then`, …). They
 keep behaving as before. `attribution: false` turns it off in the plugin; leaks
 are then reported without a cause.
 
 ### With a heap snapshot
 
-In development, type a component's name into **Filter by class** to see both what is
+Type a component's name into **Filter by class** to see both what is
 left of it and what it left behind: `UserCard$Heap`, one per instance in memory, and
 `UserCard$setInterval`, one per interval it started that is still active (likewise
 `$addEventListener`, `$await`, …). Expand one of these for its `callback`, with a link
@@ -303,48 +304,72 @@ bottom-up to see what's holding it — here a `DOMTimer`, i.e. an uncleared
 
 Development only finds the leaks you click your way into. Production traffic
 runs every route, every edge case and tabs that stay open for days, so it finds
-more. Opt in with `production: true`:
+more. Opt in with `production`:
 
 ```ts
 // vite.config.ts
-export default defineConfig(({ command }) => ({
-  plugins: [
-    heapMarkers({ production: true, logging: command === "serve" }),
-    react(),
-  ],
-}));
+heapMarkers({
+  production: {
+    attribution: true, // leaks name their cause, as in development
+    sampleRate: 0.1,   // in 10% of page loads
+    logging: false,    // events only: nothing in your users' consoles
+  },
+})
 ```
 
-```ts
-// next.config.ts
-export default withHeapMarkers(nextConfig, {
-  production: true,
-  logging: process.env.NODE_ENV !== "production",
+With Next.js, pass the same as `withHeapMarkers(nextConfig, { production: { … } })`.
+The app's first line stays as it is, `import "react-memory-leak-detector/runtime"`.
+Send the events somewhere you'll see them, anywhere after it:
+
+```js
+window.__heapTracker?.subscribe((event) => {
+  Sentry.captureMessage(`heap-leak:${event.type}:${event.component}`, { extra: event });
 });
 ```
 
-With the Babel plugin, add it to the Babel config your production build uses
-too, e.g. `"env": { "production": { "plugins": [["react-memory-leak-detector/babel-plugin", { "logging": false }]] } }`.
+All three are optional, and `production: true` is short for none of them: every page
+load, with console warnings, and without attribution. The other
+[runtime options](#configuration) can be set in there as well, for production only.
 
-`logging: false` keeps the warnings out of your users' consoles; leak events
-still fire. Then load the runtime in production as well, and send the events
-somewhere you'll see them. On heavy traffic a sample of sessions is plenty:
+- **`sampleRate`** is drawn once per page load, when the runtime loads. In a page load
+  that is left out, the runtime installs nothing: `window.__heapTracker` is
+  undefined (hence the `?.`), and no function is patched. To decide yourself, set
+  `window.__heapTrackerOptions = { sampleRate: 1 }` in a `<script>` before the app's,
+  for your own staff, say.
+- **`attribution`** is separate because of what it does in your users' browsers: in the
+  sampled page loads, the runtime patches `setTimeout`, `setInterval`,
+  `requestAnimationFrame`, `addEventListener`, `Promise.prototype.then`, the
+  observers and their counterparts, like error trackers do. Without it,
+  nothing is patched, and leaks are reported without `retainers`.
+  `"still-running"` events need it, too. What it reports are names from your source, and
+  what a listener or observer is attached to, including an element's `id`
+  (`"click" on <div#menu>`). Mind that if your ids hold personal data.
 
-```js
-// Vite: your entry file. Webpack / Next.js: test
-// process.env.NODE_ENV === "development" instead of import.meta.env.DEV.
-if (import.meta.env.DEV || Math.random() < 0.1) { // dev, and 10% of production sessions
-  import("react-memory-leak-detector/runtime").then(() => {
-    window.__heapTracker?.subscribe((event) => {
-      Sentry.captureMessage(`heap-leak:${event.component}`, { extra: event });
-    });
-  });
+<details>
+<summary>With the Babel plugin alone (webpack, no Next.js)</summary>
+
+Add the plugin to the Babel config your production build uses, and choose the runtime
+in your entry file:
+
+```json
+{
+  "env": {
+    "development": { "plugins": ["react-memory-leak-detector/babel-plugin"] },
+    "production": { "plugins": [["react-memory-leak-detector/babel-plugin", { "attribution": true }]] }
+  }
 }
 ```
 
-(With this, the runtime also loads after the first screen in development, so
-what the first screen registers has no owner there. To have both, keep the plain
-`import` and don't sample.)
+```js
+window.__heapTrackerOptions = { logging: process.env.NODE_ENV === "development" };
+if (process.env.NODE_ENV === "development") require("react-memory-leak-detector/runtime");
+else if (Math.random() < 0.1) require("react-memory-leak-detector/runtime-with-attribution");
+```
+
+Without attribution, leave out `"attribution": true` and use
+`react-memory-leak-detector/runtime` in production as well.
+
+</details>
 
 What changes in production:
 
@@ -359,16 +384,20 @@ What changes in production:
   `leakAgeMs` (see [When leaks are reported](#when-leaks-are-reported)). A
   tab in use runs them regularly.
 - **Cost.** Every instrumented component and custom-hook call runs one
-  extra `useRef` and `useEffect`, in every session. Measured on a production
+  extra `useRef` and `useEffect`, in every page load. Measured on a production
   build ([bench/](bench/README.md), a 4-core VM): about 1–2.4 µs more per
-  instance to mount (6–7 µs with 4× CPU throttling), under 1 µs to re-render
-  or unmount, and about 0.4 kB of memory while mounted. Sessions that load the
-  runtime pay 1.5–3.5 µs (13–21 µs throttled) and 0.1 kB more per instance,
-  plus a sweep every `sweepIntervalMs` (2 s): about 2 ms per 10,000 tracked
+  instance to mount (4–7 µs with 4× CPU throttling), under 1 µs to re-render
+  or unmount, and about 0.4 kB of memory while mounted. Sampled page loads
+  pay 1.5–3.5 µs (13–21 µs throttled) and 0.1 kB more per instance,
+  plus a sweep every `sweepIntervalMs` (2 s): 2–4 ms per 10,000 tracked
   instances. Sampling limits the runtime's part, not the first. Run the
   benchmark on your own app's shape and hardware to judge.
-- **No cause yet.** Attribution is development only for now: leak events have
-  no `retainers`, and nothing is patched.
+
+  Attribution adds nothing measurable to page loads that are left out. In sampled
+  ones it adds about 1 µs per instance to mount and 0.3 µs to re-render (5 and 3 µs
+  throttled), and in Chromium and Safari 1–6 µs to each timer, listener or promise
+  callback that a component registers (up to 30 µs in Firefox). The runtime is
+  2.7 kB gzipped, 5.2 kB with attribution.
 - **Older browsers.** The runtime needs `WeakRef` and `FinalizationRegistry`
   (Chrome 84, Firefox 79, Safari 14.1). Where they're missing it installs
   nothing, `window.__heapTracker` stays undefined, and the app runs as usual.
@@ -464,10 +493,15 @@ heapMarkers({
                                       //   cleanup fires while still alive
   trackHooks: true,                   // false = components only
   skipServerComponents: false,        // true = skip files without "use client" (RSC)
-  production: false,                  // Vite / Next.js: true = also instrument
-                                      //   production builds (see Production)
-  attribution: true,                  // false = report leaks without their cause
-                                      //   (development only; see Finding the cause)
+  attribution: true,                  // false = report leaks without their cause, in
+                                      //   development (see Finding the cause)
+  production: false,                  // Vite / Next.js: also instrument production
+                                      //   builds (see Production). true, or:
+  // production: {
+  //   attribution: false,            //   true = leaks name their cause there too
+  //   sampleRate: 1,                 //   share of page loads to track, 0 to 1
+  //   logging, leakAgeMs, …          //   runtime options, for production only
+  // },
 
   // ── runtime: how leaks are judged/reported (see Configuration) ──
   logging: true,                      // false = track silently, no console warnings
@@ -489,15 +523,15 @@ both overriding the plugin's (see [Configuration](#configuration)).
 | Call | Purpose |
 | ---- | ------- |
 | `report()` | `console.table` of every component with live instances; also returns the array. |
-| `subscribe(fn)` | Listen for leaks, and for what still runs after its component was freed; returns an unsubscribe function. |
-| `registrations()` | Every active timer, listener, promise and observer, and who registered it (development). |
+| `subscribe(fn)` | Listen for leaks, and for what still runs after its component was freed (with attribution); returns an unsubscribe function. |
+| `registrations()` | Every active timer, listener, promise and observer, and who registered it (with attribution). |
 | `configure(opts)` | Update runtime options (e.g. `{ logging: false }`). Overrides every other source. |
 | `getOptions()` | The runtime options in effect. |
 | `sweep()` | Force an immediate sweep (otherwise every `sweepIntervalMs`). |
 | `forceGc()` | `window.gc?.()` + re-sweep, to get a verdict without waiting for the browser to collect. Needs Chrome started with `--js-flags="--expose-gc"`. |
 
 Leak event shape: `{ type, component, stale, live, leakAgeMs, at }`, plus `retainers`
-(type `"leak"`) or `stillRunning` (type `"still-running"`) in development. `component` matches
+(type `"leak"`) or `stillRunning` (type `"still-running"`) with attribution. `component` matches
 the `ComponentName$Heap` marker in heap snapshots.
 
 ### Engines (Vite plugin and Next.js wrapper)

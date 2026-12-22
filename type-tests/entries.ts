@@ -49,6 +49,12 @@ const viteOpts: HeapMarkersViteOptions = {
 const plugin: Plugin = heapMarkers(viteOpts);
 void plugin;
 
+// README "Production": one setup for development and production.
+void heapMarkers({ production: { attribution: true, sampleRate: 0.1, logging: false } });
+void withHeapMarkers({}, { production: { attribution: true, sampleRate: 0.1 } });
+// @ts-expect-error — not an option for production builds
+void heapMarkers({ production: { trackHooks: false } });
+
 // Next.js wrapper: options extend the Babel options; the config type flows
 // through unchanged (object form and `(phase, ctx) => config` form).
 const nextOpts: HeapMarkersNextOptions = {

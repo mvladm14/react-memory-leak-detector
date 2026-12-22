@@ -6,12 +6,14 @@ import heapMarkers from "react-memory-leak-detector/vite";
 // One production build per variant (BENCH_BUILD), served under /<variant>/:
 //   baseline         no detector
 //   full             heapMarkers({ production: true }): components and hooks
+//   attribution      the same with production: { attribution: true }
 //   components-only  trackHooks: false
 //   no-effect        markers only, no unmount effect (excludeUnmountTracking
 //                    on every name): shows what the useEffect costs
 const BUILDS = {
   baseline: null,
   full: {},
+  attribution: { production: { attribution: true } },
   "components-only": { trackHooks: false },
   "no-effect": { excludeUnmountTracking: [/./] },
 };

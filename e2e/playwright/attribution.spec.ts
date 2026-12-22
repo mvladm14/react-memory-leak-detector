@@ -8,7 +8,7 @@ import { expect, test, type Page } from "@playwright/test";
 const COMBO = `plugin-react ${process.env.PLUGIN_REACT || "v6"} / engine ${
   process.env.HEAP_ENGINE || "auto"
 } / React ${process.env.REACT || "18"}${process.env.COMPILER ? " + compiler" : ""}${
-  process.env.BUILD ? " / production build" : ""
+  process.env.BUILD ? ` / production build (${process.env.BUILD})` : ""
 }`;
 
 async function open(page: Page, query = ""): Promise<string[]> {
@@ -40,7 +40,7 @@ async function visit(page: Page, name: string, times = 1) {
   );
 }
 
-if (process.env.BUILD) {
+if (process.env.BUILD && process.env.BUILD !== "attribution") {
   test(`production builds ship no attribution — ${COMBO}`, async ({ page }) => {
     await open(page);
     const state = await page.evaluate(() => ({
@@ -282,6 +282,7 @@ if (process.env.BUILD) {
         LeakAwait$await: 1,
       });
       // (CleansUp used an observer that others share, and that lives on.)
+      if (process.env.BUILD) return; // minified: the wrappers have no name left
       // Held by the wrapper the browser holds, not by the detector's bookkeeping.
       expect([...heldBy], COMBO).toEqual(["heapTrackerCallback"]);
     });
@@ -345,9 +346,10 @@ if (process.env.BUILD) {
       await open(page, "?strict");
       const { leaks } = await visit(page, "LeakInNestedHook");
       const leak = leaks.find((l) => l.component === "useTick");
-      const react17 = process.env.REACT === "17"; // runs effects once
+      // React 17, and any production build, run them once.
+      const once = process.env.REACT === "17" || !!process.env.BUILD;
       expect(text(leak?.retainers), COMBO).toEqual([
-        `LeakInNestedHook › useClock › useTick: setInterval ×${react17 ? 1 : 2}`,
+        `LeakInNestedHook › useClock › useTick: setInterval ×${once ? 1 : 2}`,
       ]);
     });
   });

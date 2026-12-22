@@ -4,7 +4,7 @@
 // `module.exports = fn`. It is dependency-free (no `next` import): the config
 // type is generic, so your own `NextConfig` flows through unchanged.
 
-import type { HeapMarkersOptions } from "./babel-plugin";
+import type { HeapMarkersOptions, ProductionOptions } from "./babel-plugin";
 
 /**
  * Wraps a Next.js config so every React component/hook compiled for the
@@ -33,10 +33,12 @@ declare namespace withHeapMarkers {
     /**
      * Also instrument the production browser build (`next build`), to detect
      * leaks in real traffic. The injected markers survive minification. Load
-     * the runtime in production too for anything to be reported.
+     * the runtime in production too for anything to be reported. An object opts in
+     * as well, and sets options for production builds:
+     * `{ attribution: true, sampleRate: 0.1 }`.
      * @default false
      */
-    production?: boolean;
+    production?: boolean | ProductionOptions;
     /**
      * Which marker engine to use: `"oxc"` (oxc-parser, no Babel) or `"babel"`
      * (`@babel/core`). When omitted, prefers `"oxc"` and falls back to
@@ -60,7 +62,7 @@ declare namespace withHeapMarkers {
   }
 
   export const withHeapMarkers: typeof import("./next");
-  export type { HeapMarkersOptions };
+  export type { HeapMarkersOptions, ProductionOptions };
 }
 
 export = withHeapMarkers;

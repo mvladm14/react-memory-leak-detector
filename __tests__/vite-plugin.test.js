@@ -35,12 +35,16 @@ describe("react-memory-leak-detector/vite", () => {
     // Dev-only by default: it runs in a build, but only to empty the runtime.
     resolveFor(plugin, "build");
     expect(await transform(plugin, COMPONENT, "/app/src/MyComponent.tsx")).toBeNull();
-    for (const id of [RUNTIME, RUNTIME.replace(".js", "-development.js"), RUNTIME.replace(/\//g, "\\")]) {
+    for (const id of [RUNTIME, RUNTIME.replace(".js", "-with-attribution.js"), RUNTIME.replace(/\//g, "\\")]) {
       expect(await transform(plugin, "import './runtime.js';", id)).toEqual({
         code: "export {};\n",
         map: null,
       });
     }
+    // `production: false` is the same.
+    const off = heapMarkersVite({ production: false });
+    resolveFor(off, "build");
+    expect(await transform(off, COMPONENT, "/app/src/MyComponent.tsx")).toBeNull();
     resolveFor(plugin, "serve");
     expect(await transform(plugin, COMPONENT, "/app/src/MyComponent.tsx")).not.toBeNull();
     expect(await transform(plugin, "import './runtime.js';", RUNTIME)).toBeNull();
@@ -53,9 +57,66 @@ describe("react-memory-leak-detector/vite", () => {
     const built = await transform(plugin, COMPONENT, "/app/src/MyComponent.tsx");
     expect(built.code).toContain("MyComponent$Heap");
     expect(built.code).not.toContain("__heap_run("); // no attribution
-    expect(await transform(plugin, "import './runtime.js';", RUNTIME)).toBeNull();
+    expect((await transform(plugin, "…", RUNTIME)).code).toBe('import "./runtime.js";\n');
     // An explicit `apply` still wins.
     expect(heapMarkersVite({ production: true, apply: "build" }).apply).toBe("build");
+  });
+
+  describe("production: { … }", () => {
+    const resolved = (command) => (options) => {
+      const plugin = heapMarkersVite({ silent: true, ...options });
+      resolveFor(plugin, command);
+      return plugin;
+    };
+    const build = resolved("build");
+    const serve = resolved("serve");
+    const PLACEHOLDER =
+      "/app/node_modules/react-memory-leak-detector/dist/heap-markers-plugin-options.js";
+    const optionsIn = async (plugin) => {
+      const result = await transform(plugin, "export default null;", PLACEHOLDER);
+      return result && JSON.parse(result.code.replace(/^export default |;\n$/g, ""));
+    };
+
+    it("attribution: in builds too, injected code and runtime alike", async () => {
+      for (const engine of ["oxc", "babel"]) {
+        const plugin = build({ engine, production: { attribution: true } });
+        const { code } = await transform(plugin, COMPONENT, "/app/src/MyComponent.tsx");
+        expect(code).toContain("__heap_run(() => _heap_, ");
+        expect((await transform(plugin, "…", RUNTIME)).code).toBe(
+          'import "./attribution.js";\nimport "./runtime.js";\n',
+        );
+      }
+      // An object alone is the same as `true`.
+      const { code } = await transform(build({ production: {} }), COMPONENT, "/app/src/A.tsx");
+      expect(code).toContain("MyComponent$Heap");
+      expect(code).not.toContain("__heap_run(");
+    });
+
+    it("is independent of `attribution`, which is the dev server's", async () => {
+      const options = { attribution: false, production: { attribution: true } };
+      const dev = await transform(serve(options), COMPONENT, "/app/src/MyComponent.tsx");
+      expect(dev.code).not.toContain("__heap_run(");
+      const prod = await transform(build(options), COMPONENT, "/app/src/MyComponent.tsx");
+      expect(prod.code).toContain("__heap_run(");
+    });
+
+    it("runtime options: for builds only, over the general ones", async () => {
+      const options = {
+        leakAgeMs: 5000,
+        production: { logging: false, sampleRate: 0.1, leakAgeMs: 9000 },
+      };
+      expect(await optionsIn(build(options))).toEqual({
+        logging: false,
+        leakAgeMs: 9000,
+        sampleRate: 0.1,
+      });
+      expect(await optionsIn(serve(options))).toEqual({ leakAgeMs: 5000 });
+      // The dev server needs no special treatment for options it doesn't have.
+      const onlyProduction = { production: { sampleRate: 0.1 } };
+      expect(await optionsIn(serve(onlyProduction))).toBeNull();
+      expect(serve(onlyProduction).config()).toBeUndefined();
+      expect(await optionsIn(build(onlyProduction))).toEqual({ sampleRate: 0.1 });
+    });
   });
 
   it("doesn't warn about plugin order in a build it leaves alone", () => {

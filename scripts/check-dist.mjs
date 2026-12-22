@@ -33,7 +33,7 @@ if (type !== "module") {
   fail(`dist/package.json must declare "type": "module" (found ${JSON.stringify(type)}).`);
 }
 
-const entries = ["heap-markers-runtime.js", "heap-markers-runtime-development.js"];
+const entries = ["heap-markers-runtime.js", "heap-markers-runtime-with-attribution.js"];
 for (const entry of entries) {
   try {
     await import(pathToFileURL(path.join(dist, entry)).href);

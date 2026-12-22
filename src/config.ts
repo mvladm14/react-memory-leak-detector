@@ -23,6 +23,7 @@ const DEFAULTS: HeapTrackerOptions = {
   suspectThreshold: 1,
   sweepIntervalMs: 2_000,
   warnCooldownMs: 30_000,
+  sampleRate: 1,
 };
 
 export const _config: HeapTrackerOptions = { ...DEFAULTS };
@@ -31,16 +32,24 @@ export const _config: HeapTrackerOptions = { ...DEFAULTS };
 const ignored: string[] = [];
 
 /**
- * Only the options actually set. A `sweepIntervalMs` that isn't a positive
- * number is dropped too: `setInterval` would run it as 0.
+ * What an option must be, where anything else would do harm: `setInterval` runs a
+ * `sweepIntervalMs` that isn't a positive number as 0, and a `sampleRate` meant as
+ * a percentage would install the tracker in every session.
  */
+const VALID: Partial<Record<string, { test(n: number): boolean; is: string }>> = {
+  sweepIntervalMs: { test: (n) => n > 0, is: "a positive number of milliseconds" },
+  sampleRate: { test: (n) => n >= 0 && n <= 1, is: "a number from 0 to 1" },
+};
+
+/** Only the options actually set, and valid. */
 function defined(options: Options | null | undefined): Options {
   const out: Record<string, unknown> = {};
   if (options && typeof options === "object") {
     for (const [key, value] of Object.entries(options)) {
       if (value === undefined) continue;
-      if (key === "sweepIntervalMs" && !(typeof value === "number" && value > 0)) {
-        ignored.push(`sweepIntervalMs: ${String(value)}`);
+      const valid = VALID[key];
+      if (valid && !(typeof value === "number" && valid.test(value))) {
+        ignored.push(`${key}: ${String(value)}: it must be ${valid.is}`);
         continue;
       }
       out[key] = value;
@@ -70,7 +79,7 @@ function recompute(): void {
   if (ignored.length && _config.logging) {
     // eslint-disable-next-line no-console
     console.warn(
-      `[heap-leak] ignoring ${ignored.join(", ")}: it must be a positive number of milliseconds.`,
+      `[heap-leak] ignoring ${ignored.join("; ")}.`,
     );
   }
   ignored.length = 0;

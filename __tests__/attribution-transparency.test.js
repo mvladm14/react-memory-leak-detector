@@ -9,7 +9,7 @@ test("native, patched and owned by a component: the page can't tell them apart",
   expect(native.length).toBeGreaterThan(80);
 
   window.__heapTrackerOptions = { logging: false };
-  require("../src/heap-markers-runtime-development");
+  require("../src/heap-markers-runtime-with-attribution");
   expect(window.__heapTracker.owner).toBeDefined();
   expect(await behavior((fn) => fn())).toEqual(native);
   expect(window.__heapTracker.registrations()).toEqual([]);

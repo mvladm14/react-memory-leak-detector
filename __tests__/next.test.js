@@ -102,14 +102,18 @@ describe("withHeapMarkers (next config)", () => {
     }
   });
 
-  it("empties the runtime in production builds under Turbopack too, unless opted in", () => {
+  it("gives the loader the runtime in production builds under Turbopack too", () => {
     const rules = (version, options) =>
       withNextVersion(version, () => withHeapMarkers({}, options)).turbopack.rules;
-    expect(rules("16.0.0", {})[RUNTIME_FILE]).toEqual({
-      loaders: [{ loader: LOADER_PATH, options: {} }],
-      condition: "production",
-    });
-    expect(rules("16.0.0", { production: true })[RUNTIME_FILE]).toBeUndefined();
+    for (const options of [{}, { production: { attribution: true } }]) {
+      expect(rules("16.0.0", options)[RUNTIME_FILE]).toEqual({
+        loaders: [{ loader: LOADER_PATH, options }],
+        condition: "production",
+      });
+    }
+    // Options for builds alone need the rule for the options module too.
+    expect(rules("16.0.0", { production: { sampleRate: 0.1 } })[OPTIONS_FILE]).toBeDefined();
+    expect(rules("16.0.0", { production: true })[OPTIONS_FILE]).toBeUndefined();
     // No conditions on 15.x: the general rule reaches it, the loader decides.
     expect(rules("15.5.6", {})[RUNTIME_FILE]).toBeUndefined();
   });
@@ -117,14 +121,16 @@ describe("withHeapMarkers (next config)", () => {
   it("with `production: true`, also adds it to the production browser compilation", () => {
     const config = withHeapMarkers({}, { production: true });
     for (const dev of [true, false]) {
-      const client = webpackRules(config, { dev, isServer: false });
+      // In production, next to the rule for the runtime.
+      const forApp = (rules) => rules.filter((r) => r.test.test("/app/page.tsx"));
+      const client = forApp(webpackRules(config, { dev, isServer: false }));
       expect(client).toHaveLength(1);
       expect(client[0].use[0]).toEqual({
         loader: LOADER_PATH,
         options: { production: true },
       });
       // Server compilations stay untouched.
-      expect(webpackRules(config, { dev, isServer: true })).toHaveLength(0);
+      expect(forApp(webpackRules(config, { dev, isServer: true }))).toHaveLength(0);
     }
   });
 
@@ -356,9 +362,23 @@ describe("next loader", () => {
       const production = await compile("production", { production: true });
       expect(production).toContain("Ticker$Heap");
       expect(production).not.toContain("__heap_run(");
+      const asked = { production: { attribution: true }, attribution: false };
+      expect(await compile("production", asked)).toContain("__heap_run(");
+      expect(await compile("development", asked)).not.toContain("__heap_run(");
     });
 
-    it("empties the runtime in production builds that didn't opt in", async () => {
+    it("delivers the options for production builds in those only", async () => {
+      const options = { leakAgeMs: 5000, production: { sampleRate: 0.1, leakAgeMs: 9000 } };
+      const load = async (env) => {
+        process.env.NODE_ENV = env;
+        const { code } = await runLoader("…", { options, resourcePath: OPTIONS_MODULE_PATH });
+        return code;
+      };
+      expect(await load("production")).toBe('export default {"leakAgeMs":9000,"sampleRate":0.1};\n');
+      expect(await load("development")).toBe('export default {"leakAgeMs":5000};\n');
+    });
+
+    it("makes the runtime what a production build opted in to", async () => {
       const load = async (env, options = {}) => {
         process.env.NODE_ENV = env;
         const source = 'import "./runtime.js";';
@@ -366,7 +386,10 @@ describe("next loader", () => {
         return code === source ? "kept" : code;
       };
       expect(await load("production")).toBe("export {};\n");
-      expect(await load("production", { production: true })).toBe("kept");
+      expect(await load("production", { production: true })).toBe('import "./runtime.js";\n');
+      expect(await load("production", { production: { attribution: true } })).toBe(
+        'import "./attribution.js";\nimport "./runtime.js";\n',
+      );
       expect(await load("development")).toBe("kept");
     });
   });

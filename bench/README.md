@@ -17,13 +17,15 @@ instance or a custom-hook call (`Row`, `useRowLabel`, 4 × `Cell`, 4 × `useCell
 
 ## Variants
 
-The same source, built four ways (`app/vite.config.mjs`), visited five ways:
+The same source, built five ways (`app/vite.config.mjs`), visited seven ways:
 
 | variant | what it is |
 | --- | --- |
 | `baseline` | no detector |
 | `full` | `heapMarkers({ production: true })`, runtime not loaded: what every session pays |
-| `full + runtime` | the same build with the runtime loaded: what a sampled session pays |
+| `full + runtime` | the same build with the runtime loaded: what a sampled page load pays |
+| `attribution, left out` | `production: { attribution: true }`, runtime loaded, but this page load left out by `sampleRate` |
+| `attribution + runtime` | the same build, in a sampled page load |
 | `components-only` | `trackHooks: false` (5 units per row) |
 | `no-effect` | markers without the unmount effect (`excludeUnmountTracking` on every name): isolates what the `useEffect` costs |
 
@@ -81,6 +83,21 @@ stable to a few bytes.
 
 Sweep: 1.5–3.8 ms per 10,000 tracked instances (16–20 ms at 4× throttle),
 every 2 s while the tab is visible.
+
+**Attribution** (Chromium 156, React 19.3, December 2026; one 8-round run, one of 6 rounds
+at 4× throttle, one of 6 with `APP_EFFECTS=1`), per unit, next to the variants above:
+
+| | mount | update | unmount | memory |
+| --- | --- | --- | --- | --- |
+| `full` | 1.3 µs (6.2 at 4×) | 0.3 µs (2.2) | 0.5 µs (2.7) | 428 B |
+| `attribution, left out` | 1.3 µs (3.8) | 0.6 µs (2.3) | 0.3 µs (2.6) | 427 B |
+| `full + runtime` | 4.7 µs (23) | 0.6 µs (2.4) | 1.1 µs (4.6) | 549 B |
+| `attribution + runtime` | 5.7 µs (28) | 0.9 µs (5.3) | 1.0 µs (5.0) | 550 B |
+
+A page load that is left out is no slower than `full` without the runtime, although
+every closure runs through a helper: the runtime defines `window.__heapTracker` as
+undefined there, and reading that is several times faster than finding that the
+property is missing.
 
 In the default app (no effects of its own) that made mounting 40–67 % slower
 and the JS heap with the table mounted 73 % larger; with the app's own effects

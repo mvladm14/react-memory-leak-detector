@@ -92,7 +92,8 @@ const VERSIONS = {
 // `shared` = whether a component WITHOUT "use client" is instrumented when a
 // Client Component renders it. True everywhere except Next 15's Turbopack,
 // where the wrapper falls back to instrumenting "use client" files only.
-// `production` = test a production build with `production: true` instead.
+// `production` = test a production build instead: "1" with `production: true`,
+// "attribution" with `production: { attribution: true }`.
 const DEV_COMBOS = [
   { id: "next16:turbopack", version: "next16", dev: [], build: [], shared: true },
   { id: "next16:webpack", version: "next16", dev: ["--webpack"], build: ["--webpack"], shared: true },
@@ -102,12 +103,19 @@ const DEV_COMBOS = [
   { id: "next14:webpack", version: "next14", dev: [], build: [], shared: true },
 ];
 const PRODUCTION = new Set(["next16:turbopack", "next16:webpack", "next15:turbopack", "next15:webpack", "next14:webpack"]);
+// One per bundler, and each of its ways to reach the runtime (see ../../next.js).
+const ATTRIBUTION = new Set(["next16:turbopack", "next16:webpack", "next15:turbopack", "next14:webpack"]);
 const ALL = [
   ...DEV_COMBOS,
   ...DEV_COMBOS.filter((c) => PRODUCTION.has(c.id)).map((c) => ({
     ...c,
     id: `${c.id}:production`,
-    production: true,
+    production: "1",
+  })),
+  ...DEV_COMBOS.filter((c) => ATTRIBUTION.has(c.id)).map((c) => ({
+    ...c,
+    id: `${c.id}:production-attribution`,
+    production: "attribution",
   })),
 ];
 
@@ -274,7 +282,7 @@ function envFor(combo) {
     HEAP_RUNTIME_VIA: VERSIONS[combo.version].runtimeVia,
     HEAP_TURBOPACK_ROOT: VERSIONS[combo.version].turbopackRoot ? "1" : "",
     // Read by next.config.mjs and, inlined by Next, by the runtime imports.
-    NEXT_PUBLIC_HEAP_PRODUCTION: combo.production ? "1" : "",
+    NEXT_PUBLIC_HEAP_PRODUCTION: combo.production || "",
   };
 }
 
@@ -437,7 +445,7 @@ async function runCombo(combo) {
 /** A ":production" combo: `production: true`, `next build`, then `next start`. */
 async function runProductionCombo(combo, dir, tag) {
   // a) production build, instrumented for the browser only
-  console.log(`→ next build ${combo.build.join(" ")} (production: true)`.trim());
+  console.log(`→ next build ${combo.build.join(" ")} (production: ${combo.production})`.trim());
   try {
     sh(`npx next build ${combo.build.join(" ")}`, dir, envFor(combo));
   } catch {

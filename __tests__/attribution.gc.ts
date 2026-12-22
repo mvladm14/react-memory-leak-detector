@@ -5,7 +5,7 @@
 // ledger sit between a component and everything it registers, and must not
 // hold it.
 
-import "../src/heap-markers-runtime-development";
+import "../src/heap-markers-runtime-with-attribution";
 
 import React from "react";
 import { render, cleanup } from "@testing-library/react";
@@ -177,6 +177,26 @@ test("a component that stays mounted doesn't collect entries for what is gone", 
     tracker().sweep();
   }
   expect(ledgerSize()).toBeLessThanOrEqual(before);
+  tracker().markUnmounted(marker);
+});
+
+// Sweeps are what drops such entries, and they pause while the tab is hidden.
+test("nor without any sweep, as in a hidden tab", async () => {
+  const marker = { [Symbol.toStringTag]: "Background$Heap" };
+  tracker().track(marker, "Background");
+  tracker().markMounted(marker);
+  let most = 0;
+  for (let round = 0; round < 8; round++) {
+    tracker().owner!.run(marker, () => {
+      for (let i = 0; i < 1000; i++) {
+        Promise.reject(new Error("expected")).then(() => {}).catch(() => {});
+      }
+    });
+    await forceCollect(2);
+    most = Math.max(most, ledgerSize());
+  }
+  // 8000 without it. (Two entries per request, half of which end by themselves.)
+  expect(most).toBeLessThan(5000);
   tracker().markUnmounted(marker);
 });
 

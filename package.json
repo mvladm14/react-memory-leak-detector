@@ -38,13 +38,20 @@
     },
     "./runtime": {
       "types": "./dist/runtime.d.ts",
-      "development": "./dist/heap-markers-runtime-development.js",
+      "development": "./dist/heap-markers-runtime-with-attribution.js",
       "default": "./dist/heap-markers-runtime.js"
+    },
+    "./runtime-with-attribution": {
+      "types": "./dist/runtime.d.ts",
+      "default": "./dist/heap-markers-runtime-with-attribution.js"
     }
   },
   "typesVersions": {
     "*": {
       "runtime": [
+        "./dist/runtime.d.ts"
+      ],
+      "runtime-with-attribution": [
         "./dist/runtime.d.ts"
       ]
     }

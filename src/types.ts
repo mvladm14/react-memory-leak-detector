@@ -151,4 +151,9 @@ export type HeapTrackerOptions = {
   suspectThreshold: number;
   sweepIntervalMs: number;
   warnCooldownMs: number;
+  /**
+   * The share of page loads, from 0 to 1, that the tracker installs itself in.
+   * Read once, when the runtime loads.
+   */
+  sampleRate: number;
 };

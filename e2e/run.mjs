@@ -54,6 +54,13 @@ for (const [PLUGIN_REACT, HEAP_ENGINE, REACT, COMPILER] of [
   ["v5", "oxc", "19", "1"],
 ])
   ALL.push({ PLUGIN_REACT, HEAP_ENGINE, REACT, COMPILER, BUILD: "1" });
+// Production builds with attribution (`production: { attribution: true }`).
+for (const [PLUGIN_REACT, HEAP_ENGINE, REACT, COMPILER] of [
+  ["v6", "oxc", "18", ""],
+  ["v5", "babel", "17", ""],
+  ["v5", "oxc", "19", "1"],
+])
+  ALL.push({ PLUGIN_REACT, HEAP_ENGINE, REACT, COMPILER, BUILD: "attribution" });
 
 // "v6:oxc" on React 18 (the fixture default), "v6:oxc:react17",
 // "v6:oxc:react19", "v5:oxc:react19-compiler", "v6:oxc:build".
@@ -61,7 +68,8 @@ const idOf = (c) =>
   `${c.PLUGIN_REACT}:${c.HEAP_ENGINE}` +
   (c.REACT === "18" ? "" : `:react${c.REACT}`) +
   (c.COMPILER ? "-compiler" : "") +
-  (c.BUILD ? ":build" : "");
+  (c.BUILD ? ":build" : "") +
+  (c.BUILD === "attribution" ? "-attribution" : "");
 
 // Optional combo filter from argv, e.g. "v6:oxc".
 const wanted = process.argv.slice(2);
@@ -124,7 +132,8 @@ try {
     const label =
       `plugin-react ${c.PLUGIN_REACT} × engine ${c.HEAP_ENGINE} × React ${c.REACT}` +
       (c.COMPILER ? " + React Compiler" : "") +
-      (c.BUILD ? " × production build" : "");
+      (c.BUILD ? " × production build" : "") +
+      (c.BUILD === "attribution" ? " with attribution" : "");
     console.log(`\n════════ ${label} ════════`);
     useReact(c.REACT);
     try {

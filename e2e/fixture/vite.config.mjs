@@ -14,6 +14,7 @@ import heapMarkers from "react-memory-leak-detector/vite";
 //                                     serves `vite build` output with
 //                                     `vite preview` (minified, React's
 //                                     production build) instead of `vite`.
+//                  "attribution"      the same, with attribution too.
 const require = createRequire(import.meta.url);
 const alias = process.env.PLUGIN_REACT === "v5" ? "plugin-react-v5" : "plugin-react-v6";
 const reactMod = require(alias);
@@ -42,7 +43,11 @@ export default defineConfig({
     // see the JSX. This is the correct order; the plugin also warns if it isn't.
     // warnCooldownMs: a runtime option the specs don't depend on, so they can
     // check it reaches the runtime, once (playwright/leak.spec.ts).
-    heapMarkers({ engine, production: Boolean(process.env.BUILD), warnCooldownMs: 31_000 }),
+    heapMarkers({
+      engine,
+      production: process.env.BUILD === "attribution" ? { attribution: true } : Boolean(process.env.BUILD),
+      warnCooldownMs: 31_000,
+    }),
     react(reactOptions),
   ],
   resolve: { alias: mountAlias },

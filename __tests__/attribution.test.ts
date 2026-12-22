@@ -39,7 +39,7 @@ let orphans: Retainer[];
 const collected = { deref: () => undefined } as unknown as WeakRef<object>;
 
 /** A fresh runtime on unpatched globals. */
-function load(entry = "../src/heap-markers-runtime-development"): void {
+function load(entry = "../src/heap-markers-runtime-with-attribution"): void {
   delete w.__heapTracker;
   w.__heapTrackerOptions = {
     logging: false,
@@ -496,7 +496,7 @@ describe("outside development", () => {
     const patched = window.setInterval;
     expect(patched).not.toBe(NATIVE.setInterval);
     jest.isolateModules(() => {
-      require("../src/heap-markers-runtime-development");
+      require("../src/heap-markers-runtime-with-attribution");
     });
     expect(window.setInterval).toBe(patched);
   });

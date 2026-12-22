@@ -73,6 +73,8 @@ declare global {
      * `configure()` overrides it. Read once, when the runtime loads.
      */
     __heapTrackerOptions?: Partial<HeapTrackerOptions>;
+    /** @internal Whether `sampleRate` picked this page load. */
+    __heapTrackerSampled?: boolean;
     /** @internal Set by code the standalone Babel plugin injects; see config.ts. */
     __heapTrackerPluginOptions?: Partial<HeapTrackerOptions>;
   }
@@ -125,11 +127,21 @@ function install(): void {
 // live tracker with a fresh, empty-state one or start a second sweep loop — the
 // injected markers all call the original `window.__heapTracker`, so we keep it.
 //
-// Without WeakRef / FinalizationRegistry, install nothing: the injected code
-// does nothing when `window.__heapTracker` is missing.
+// Without WeakRef / FinalizationRegistry, or in a page load that `sampleRate`
+// leaves out, install nothing: the injected code does nothing when
+// `window.__heapTracker` is missing.
 if (typeof window !== "undefined" && !window.__heapTracker) {
-  if (supported) install();
-  else if (_config.logging) {
+  if (supported) {
+    // Decided here rather than by whether the app loads the runtime, so that it
+    // can load it first thing, before the first screen, in either case. Once per
+    // page: a second copy of this module must not draw again.
+    window.__heapTrackerSampled ??= Math.random() < _config.sampleRate;
+    if (window.__heapTrackerSampled) install();
+    // The injected code keeps asking for the tracker. Browsers take several times
+    // as long to find that `window` lacks a property (it might name a frame or an
+    // element) as to read one that is undefined.
+    else window.__heapTracker = undefined;
+  } else if (_config.logging) {
     // eslint-disable-next-line no-console
     console.info(
       "[heap-leak] tracker not installed: this browser lacks WeakRef or FinalizationRegistry.",

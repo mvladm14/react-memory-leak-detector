@@ -48,10 +48,14 @@ declare namespace babelPluginHeapMarkers {
     skipServerComponents?: boolean;
     /**
      * Record which component or hook registered each timer, listener, promise
-     * and observer, so leaks are reported with their likely cause. Development
-     * only: with the Babel plugin, Babel's `development` environment. `false`
-     * leaves closures as they are and records nothing.
-     * @default true
+     * and observer, so leaks are reported with their likely cause. In development:
+     * with the Babel plugin, Babel's `development` environment. `false` leaves
+     * closures as they are and records nothing.
+     *
+     * For production builds, see `production.attribution` (Vite, Next.js). With the
+     * Babel plugin alone, pass `true` in its production configuration, and load
+     * `react-memory-leak-detector/runtime-with-attribution`.
+     * @default true in development
      */
     attribution?: boolean;
 
@@ -84,6 +88,33 @@ declare namespace babelPluginHeapMarkers {
      * @default 30000
      */
     warnCooldownMs?: number;
+  }
+
+  /**
+   * `production: { … }` of the Vite plugin and the Next.js wrapper. Also takes
+   * the runtime options: those given here apply to production builds, over the
+   * general ones.
+   */
+  export interface ProductionOptions
+    extends Pick<
+      HeapMarkersOptions,
+      "logging" | "leakAgeMs" | "suspectThreshold" | "sweepIntervalMs" | "warnCooldownMs"
+    > {
+    /**
+     * Attribution in production builds too: leaks are reported with their likely
+     * cause. In the sampled page loads, the runtime then patches the browser's
+     * registration functions (`setTimeout`, `addEventListener`,
+     * `Promise.prototype.then`, …), as it does in development.
+     * @default false
+     */
+    attribution?: boolean;
+    /**
+     * The share of page loads, from 0 to 1, that the runtime installs itself in.
+     * In the others it does nothing, and nothing is patched. Unlike loading the
+     * runtime in some sessions only, this lets every page load it first thing.
+     * @default 1
+     */
+    sampleRate?: number;
   }
 
   /**

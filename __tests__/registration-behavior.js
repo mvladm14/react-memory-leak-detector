@@ -148,6 +148,20 @@ module.exports = async function registrationBehavior(own, { inBrowser = false } 
     remove("bare", f);
     fire(window, "bare");
   });
+  // Inputs named like a form's own properties replace them.
+  await section("a form whose inputs shadow its methods", () => {
+    const form = document.createElement("form");
+    for (const name of ["id", "getAttribute", "localName", "isConnected", "constructor"]) {
+      const input = document.createElement("input");
+      input.name = name;
+      form.append(input);
+    }
+    document.body.append(form);
+    attempt("add", () => own(() => form.addEventListener("x", () => note("called"))));
+    attempt("observe", () => own(() => new MutationObserver(() => {}).observe(form, { childList: true })));
+    fire(form, "x");
+    form.remove();
+  });
   await section("options are read as before", () => {
     const t = new EventTarget();
     let read = false;
@@ -170,7 +184,8 @@ module.exports = async function registrationBehavior(own, { inBrowser = false } 
 
   // ── Timers ──
   await section("timers", async () => {
-    own(() => {
+    // Until they have all run, not for a while: the event loop may be held up.
+    await new Promise((resolve) => own(() => {
       setTimeout(function (...args) { note("timeout", this === window, args); }, 1, "a", 2);
       clearTimeout(setTimeout(() => note("never"), 1));
       clearInterval(setTimeout(() => note("never"), 1));
@@ -178,10 +193,10 @@ module.exports = async function registrationBehavior(own, { inBrowser = false } 
       clearTimeout(undefined);
       clearTimeout(123456789);
       let n = 0;
-      const id = setInterval(() => { note("interval", ++n); if (n === 3) clearInterval(id); }, 1);
+      const id = setInterval(() => { note("interval", ++n); if (n === 3) { clearInterval(id); resolve(); } }, 1);
       note(typeof id);
-    });
-    await wait(60);
+    }));
+    await wait(5);
     attempt("no arguments", () => typeof own(() => setTimeout()));
   });
   await section("frames", async () => {

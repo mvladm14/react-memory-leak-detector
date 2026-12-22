@@ -36,6 +36,21 @@ const ledger = new Set<Registration>();
 /** For tests: entries held, whether or not they are active. */
 export const ledgerSize = (): number => ledger.size;
 
+/**
+ * Sweeps drop the entries whose target is gone, but they pause while the tab is
+ * hidden, which can be for days. So the ledger also does it itself, whenever it
+ * has doubled since the last time: seldom enough to cost next to nothing.
+ */
+const PRUNE_FROM = 1000;
+let pruneAt = PRUNE_FROM;
+
+function prune(): void {
+  ledger.forEach((r) => {
+    if (r.target !== null && r.target.deref() === undefined) ledger.delete(r);
+  });
+  pruneAt = Math.max(PRUNE_FROM, ledger.size * 2);
+}
+
 export function record(
   owner: LiveEntry,
   kind: RegistrationKind,
@@ -49,6 +64,7 @@ export function record(
     at: Date.now(),
     target: target && new WeakRef(target),
   };
+  if (ledger.size >= pruneAt) prune();
   ledger.add(registration);
   return registration;
 }
@@ -59,13 +75,19 @@ export function release(registration: Registration): void {
 
 /** `window`, `document`, `<div#menu>`, `WebSocket`: short, and holds nothing. */
 export function describe(target: object): string {
-  if (target === window) return "window";
-  if (target === document) return "document";
-  if (target instanceof Element) {
-    const id = target.getAttribute("id");
-    return `<${target.localName}${id ? `#${id}` : ""}>`;
+  // It runs inside the app's own calls, so it must not throw, whatever the target
+  // is. A form, for one, can have inputs named like any of these properties.
+  try {
+    if (target === window) return "window";
+    if (target === document) return "document";
+    if (target instanceof Element) {
+      const id = Element.prototype.getAttribute.call(target, "id");
+      return `<${target.tagName.toLowerCase()}${id ? `#${id}` : ""}>`;
+    }
+    return String(target.constructor?.name || "object");
+  } catch {
+    return "object";
   }
-  return target.constructor?.name || "object";
 }
 
 /**

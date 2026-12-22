@@ -83,7 +83,7 @@ const reactVersion = JSON.parse(
 
 // ── 2. Build ────────────────────────────────────────────────────────────────
 
-const BUILDS = ["baseline", "full", "components-only", "no-effect"];
+const BUILDS = ["baseline", "full", "attribution", "components-only", "no-effect"];
 for (const build of BUILDS) {
   console.log(`→ vite build (${build})`);
   sh(`npx vite build --config "${path.join(APP, "vite.config.mjs")}"`, BENCH, {
@@ -128,6 +128,8 @@ const VARIANTS = [
   { name: "baseline", build: "baseline", runtime: false },
   { name: "full", build: "full", runtime: false },
   { name: "full + runtime", build: "full", runtime: true },
+  { name: "attribution, left out", build: "attribution", runtime: true, sampleRate: 0 },
+  { name: "attribution + runtime", build: "attribution", runtime: true },
   { name: "components-only", build: "components-only", runtime: false },
   { name: "no-effect", build: "no-effect", runtime: false },
 ];
@@ -153,8 +155,8 @@ async function visit(variant) {
   const cdp = await context.newCDPSession(page);
   await page.goto(`${BASE}/${variant.build}/`);
   await page.waitForFunction(() => !!window.bench);
-  if (variant.runtime && !(await page.evaluate(() => window.bench.loadRuntime()))) {
-    throw new Error("the runtime did not install");
+  if (variant.runtime && !(await page.evaluate((rate) => window.bench.loadRuntime(rate), variant.sampleRate))) {
+    throw new Error("the runtime did not install, or not stay out");
   }
   if (THROTTLE > 1) await cdp.send("Emulation.setCPUThrottlingRate", { rate: THROTTLE });
   const heap = async () => {
@@ -202,7 +204,7 @@ async function visit(variant) {
   }, ROWS);
   const heapMounted = await heap();
   let sweep = null;
-  if (variant.runtime) {
+  if (variant.runtime && variant.sampleRate !== 0) {
     sweep = median(
       await page.evaluate((n) => {
         const out = [];
@@ -279,13 +281,14 @@ for (const v of VARIANTS.slice(1)) {
     `| ${v.name} (${n} units) | ${per("mount").toFixed(2)} µs | ${per("update").toFixed(2)} µs | ${per("unmount").toFixed(2)} µs | ${((med(v.name, "heap") - base("heap")) / n).toFixed(0)} B |`,
   );
 }
-const sweep = median(samples["full + runtime"].map((s) => s.sweep));
-out();
-out(
-  `Runtime sweep with ${units} tracked instances: ${ms(sweep)} per sweep, ` +
-    `${((sweep / 2000) * 100).toFixed(2)}% of one core at the default 2 s interval ` +
-    `(tracked components: ${samples["full + runtime"][0].tracked}).`,
-);
+for (const name of ["full + runtime", "attribution + runtime"]) {
+  const sweep = median(samples[name].map((s) => s.sweep));
+  out();
+  out(
+    `Runtime sweep with ${units} tracked instances (${name}): ${ms(sweep)} per sweep, ` +
+      `${((sweep / 2000) * 100).toFixed(2)}% of one core at the default 2 s interval.`,
+  );
+}
 out();
 out("Shipped JavaScript (app code, excluding the runtime's own chunk):");
 out();
@@ -297,8 +300,10 @@ for (const b of BUILDS) {
   const d = (k) => (b === "baseline" ? "" : ` (+${kb(s[k] - sizes.baseline.app[k])})`);
   out(`| ${b} | ${kb(s.raw)}${d("raw")} | ${kb(s.gzip)}${d("gzip")} | ${kb(s.brotli)}${d("brotli")} |`);
 }
-const rt = sizes.full.runtime;
-out(`| runtime chunk (loaded only where the app imports it) | ${kb(rt.raw)} | ${kb(rt.gzip)} | ${kb(rt.brotli)} |`);
+for (const b of ["full", "attribution"]) {
+  const rt = sizes[b].runtime;
+  out(`| runtime chunk (${b}) | ${kb(rt.raw)} | ${kb(rt.gzip)} | ${kb(rt.brotli)} |`);
+}
 
 const report = lines.join("\n");
 console.log(`\n${report}\n`);

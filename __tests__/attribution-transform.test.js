@@ -216,7 +216,7 @@ async function play(exports) {
 function withRuntime() {
   if (!window.__heapTracker) {
     window.__heapTrackerOptions = { logging: false };
-    require("../src/heap-markers-runtime-development");
+    require("../src/heap-markers-runtime-with-attribution");
   }
   return window.__heapTracker;
 }

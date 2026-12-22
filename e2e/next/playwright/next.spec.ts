@@ -5,8 +5,8 @@ const COMBO = process.env.NEXT_COMBO || "next (unknown combo)";
 // Whether a component with no "use client" directive is instrumented when a
 // Client Component renders it (false only for Next 15's Turbopack fallback).
 const SHARED_INSTRUMENTED = process.env.NEXT_SHARED_INSTRUMENTED !== "0";
-// Attribution is development only.
-const DEVELOPMENT = !COMBO.endsWith(":production");
+// In development, and in production builds that opted in to it.
+const ATTRIBUTION = !COMBO.endsWith(":production");
 
 type Registration = { owner: string; kind: string; count?: number };
 type LeakEvent = { component: string; stale: number; live: number; retainers?: Registration[] };
@@ -88,11 +88,11 @@ async function mountThenUnmount(page: Page, toggle: string, testId: string) {
 
 /**
  * The runtime loaded before the first screen's effects ran: what they
- * registered is in the ledger. None of it in production.
+ * registered is in the ledger. None of it without attribution.
  */
 async function expectFirstScreenSeen(page: Page) {
   await expect(page.getByTestId("first-screen")).toBeVisible();
-  const expected = DEVELOPMENT ? ["FirstScreen setInterval"] : [];
+  const expected = ATTRIBUTION ? ["FirstScreen setInterval"] : [];
   await expect
     .poll(
       () =>
@@ -115,8 +115,8 @@ async function expectLeakFlagged(page: Page, warnings: string[]) {
   // Twice under the App Router: StrictMode runs the effect twice.
   expect(
     leak!.retainers?.map((r) => `${r.owner} ${r.kind}`),
-    `the leak names its cause, in development (${COMBO})`,
-  ).toEqual(DEVELOPMENT ? ["LeakyTimer setInterval"] : undefined);
+    `the leak names its cause, with attribution (${COMBO})`,
+  ).toEqual(ATTRIBUTION ? ["LeakyTimer setInterval"] : undefined);
   expect(
     warnings.some((w) => w.includes("Suspected leak") && w.includes("LeakyTimer")),
     `expected a console leak warning for LeakyTimer (${COMBO})`,

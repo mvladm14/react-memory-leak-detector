@@ -83,9 +83,15 @@ describe("react-memory-leak-detector/vite — real Vite integration", () => {
   // README: the app imports the runtime on its first line, unconditionally.
   // Resolved like an installed package, through the real "exports" map.
   it.each([
-    ["not opted in: the import leaves nothing behind", {}, false],
-    ["opted in: the detector, without attribution", { production: true }, true],
-  ])("production build, %s", async (_label, options, ships) => {
+    ["not opted in: the import leaves nothing behind", {}, false, false],
+    ["opted in: the detector, without attribution", { production: true }, true, false],
+    [
+      "opted in to attribution: both, and the options for builds",
+      { production: { attribution: true, sampleRate: 0.25 } },
+      true,
+      true,
+    ],
+  ])("production build, %s", async (_label, options, ships, attribution) => {
     const { build } = await import("vite");
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "heap-vite-"));
     const installed = path.join(dir, "node_modules", "react-memory-leak-detector");
@@ -115,7 +121,8 @@ describe("react-memory-leak-detector/vite — real Vite integration", () => {
       const code = [output].flat().flatMap((o) => o.output).map((c) => c.code).join("\n");
       expect(code).toContain("app-probe");
       expect(code.includes("__heapTracker")).toBe(ships);
-      expect(code).not.toMatch(/requestIdleCallback|enterHook/);
+      expect(/requestIdleCallback/.test(code) && /enterHook/.test(code)).toBe(attribution);
+      expect(/sampleRate"?: 0?\.25/.test(code)).toBe(attribution);
     } finally {
       process.env.NODE_ENV = NODE_ENV;
       fs.rmSync(dir, { recursive: true, force: true });

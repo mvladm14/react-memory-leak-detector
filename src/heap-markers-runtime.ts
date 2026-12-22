@@ -1,9 +1,10 @@
 // `react-memory-leak-detector/runtime` outside development: leak detection
 // without attribution (see extension.ts).
 //
-// The Vite plugin and the Next.js wrapper replace this module with an empty
-// one in production builds that didn't opt in with `production: true`, so a
-// plain `import` at the top of the app ships nothing. The file name is matched
-// by lib/runtime-options.js and must not change.
+// In production builds, the Vite plugin and the Next.js wrapper replace this
+// module (lib/runtime-options.js): with an empty one if the app didn't opt in with
+// `production`, so a plain `import` at the top of the app ships nothing, and with
+// what heap-markers-runtime-with-attribution.ts does if it opted in to that too.
+// They match the file name, which must not change.
 
 import "./runtime.js";

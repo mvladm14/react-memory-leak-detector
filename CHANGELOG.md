@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Leaks name their likely cause, in development.** The runtime keeps a ledger
+- **Leaks name their likely cause**, in development, and in production if you opt in. The runtime keeps a ledger
   of every timer, animation frame, idle callback, event listener, promise,
   `await` and observer, and which component or hook registered it
   (`UserCard › usePolling`). The console warning, leak events and `report()` list
@@ -31,6 +31,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `production: true` too, so they may track more components than before.
 - `window.__heapTracker.registrations()` lists the ledger.
 - `attribution: false` turns it all off, in the plugin.
+- **Attribution in production, opt-in**: `production: { attribution: true }`. Without it,
+  production builds contain none of it, and nothing is patched.
+- **`sampleRate`**, the share of page loads the runtime installs itself in. It is drawn
+  by the runtime, so the app can load it first thing in every page load, where
+  sampling used to mean loading it late, after the first screen.
+- **Options for production only**: `production: { logging: false, … }`.
+- `react-memory-leak-detector/runtime-with-attribution`, for production builds that use
+  the Babel plugin without the Vite plugin or the Next.js wrapper.
 
 ### Changed
 
@@ -41,8 +49,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `import()` behind a development check, works as before.
 - `react-memory-leak-detector/runtime` resolves to a build with attribution under
   the `development` export condition (Vite's dev server, webpack and Next.js in
-  development), and to the runtime as it was everywhere else. Production builds,
-  opted in or not, contain none of it.
+  development), and to the runtime as it was everywhere else.
 - The Vite plugin no longer sets `apply: "serve"` by default: it also runs in
   builds, where all it does is empty the runtime. An explicit `apply` still wins.
 
